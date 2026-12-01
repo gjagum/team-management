@@ -388,8 +388,8 @@ export default function Users() {
     return styles[role] || 'bg-zinc-100 text-zinc-600';
   };
 
-  const th = 'px-4 py-2.5 text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] whitespace-nowrap';
-  const td = 'px-4 py-3 text-xs text-zinc-600 align-middle';
+  const th = 'px-4 py-2 text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] whitespace-nowrap';
+  const td = 'px-4 py-2 text-xs text-zinc-600 align-middle';
   const toolbarButton =
     'w-36 h-10 rounded-lg inline-flex items-center justify-center gap-2 font-bold text-xs uppercase tracking-wider transition-all active:scale-95';
 
@@ -541,13 +541,13 @@ export default function Users() {
                     <div className="flex items-center justify-center gap-2">
                       <button
                         onClick={() => handleEdit(user)}
-                        className="btn-action btn-action-sm bg-zinc-100 text-zinc-700 hover:bg-zinc-200"
+                        className="inline-flex items-center justify-center w-16 px-3 py-1 text-[10px] font-bold uppercase tracking-wider rounded bg-zinc-100 text-zinc-700 hover:bg-zinc-200 whitespace-nowrap transition-colors"
                       >
                         Edit
                       </button>
                       <button
                         onClick={() => handleDelete(user.id)}
-                        className="btn-action btn-action-sm bg-red-50 text-red-600 hover:bg-red-100"
+                        className="inline-flex items-center justify-center w-16 px-3 py-1 text-[10px] font-bold uppercase tracking-wider rounded bg-red-50 text-red-600 hover:bg-red-100 whitespace-nowrap transition-colors"
                       >
                         Del
                       </button>

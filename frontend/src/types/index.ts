@@ -161,13 +161,23 @@ export interface LeaveOverviewRow {
   sick: { totalLeaves: number; usedLeaves: number; availableLeaves: number };
 }
 
-export interface DashboardStats {
-  activeEmployees: number;
+export interface DashboardStats {  activeEmployees: number;
   onLeaveToday: number;
   pendingLeaves: number;
   leaveUtilization: { used: number; total: number; percent: number };
   pendingOvertime: number;
   overtimeThisMonth: { hours: number; average: number };
+}
+
+export interface TimeLogSummary {
+  id: number | null;
+  date: string;
+  clockIn: string | null;
+  clockOut: string | null;
+  source: string | null;
+  state: 'NOT_STARTED' | 'WORKING' | 'FINISHED';
+  alreadyRecorded: boolean;
+  unclosedDays: number;
 }
 
 export type ActivityCategory = 'all' | 'leave' | 'overtime' | 'employees' | 'system';

@@ -91,13 +91,15 @@ dashboardRouter.get('/stats', requireRole('ADMIN', 'MANAGER'), async (c) => {
   });
 });
 
-/** Recent activity feed built from the audit log. */
-dashboardRouter.get('/activity', requireRole('ADMIN', 'MANAGER'), async (c) => {
+/** Recent activity feed built from the audit log, scoped by role. */
+dashboardRouter.get('/activity', async (c) => {
   const category = (c.req.query('category') || 'all').toLowerCase();
   const page = Math.max(1, parseInt(c.req.query('page') || '1', 10) || 1);
   const pageSize = Math.min(50, Math.max(1, parseInt(c.req.query('pageSize') || '10', 10) || 10));
+  const actorUserId = c.user!.userId;
+  const role = c.user!.role;
 
-  const where =
+  const categoryWhere =
     category === 'leave'
       ? { entityType: { in: LEAVE_ENTITIES } }
       : category === 'overtime'
@@ -107,6 +109,31 @@ dashboardRouter.get('/activity', requireRole('ADMIN', 'MANAGER'), async (c) => {
           : category === 'system'
             ? { entityType: { notIn: [...LEAVE_ENTITIES, ...OVERTIME_ENTITIES, ...PEOPLE_ENTITIES] } }
             : {};
+
+  // Admin sees everything; managers/team leaders see themselves plus the
+  // members of the teams they lead; employees see only their own actions.
+  let visibility: any = {};
+  if (role === 'MANAGER' || role === 'TEAM_LEADER') {
+    const me = await prisma.employee.findUnique({ where: { userId: actorUserId } });
+    const teams = me
+      ? await prisma.team.findMany({
+          where: { OR: [{ teamLeaderId: me.id }, { alternateApproverId: me.id }] },
+          select: { id: true },
+        })
+      : [];
+    const teamIds = teams.map((team) => team.id);
+    const members = teamIds.length
+      ? await prisma.employee.findMany({
+          where: { teamId: { in: teamIds } },
+          select: { userId: true },
+        })
+      : [];
+    visibility = { userId: { in: [actorUserId, ...members.map((m) => m.userId)] } };
+  } else if (role !== 'ADMIN') {
+    visibility = { userId: actorUserId };
+  }
+
+  const where = { AND: [categoryWhere, visibility] };
 
   const [total, rows] = await Promise.all([
     prisma.auditLog.count({ where }),

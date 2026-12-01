@@ -3,6 +3,15 @@ import { Outlet, Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext.tsx";
 import api from "../services/api.ts";
 
+/** "December 01, 2026, Tuesday" — the format used in the header. */
+function todayLabel(): string {
+  const now = new Date();
+  const month = now.toLocaleDateString("en-US", { month: "long" });
+  const day = String(now.getDate()).padStart(2, "0");
+  const weekday = now.toLocaleDateString("en-US", { weekday: "long" });
+  return `${month} ${day}, ${now.getFullYear()}, ${weekday}`;
+}
+
 export default function Layout() {
   const { user, logout } = useAuth();
   const location = useLocation();
@@ -108,7 +117,6 @@ export default function Layout() {
       name: "Activity Log",
       href: "/activity",
       icon: "history",
-      roles: ["ADMIN", "MANAGER"],
     },
     { name: "Settings", href: "/settings", icon: "settings", roles: ["ADMIN"] },
   ];
@@ -171,6 +179,9 @@ export default function Layout() {
 
           {/* Right side controls */}
           <div className="flex items-center gap-4">
+            <span className="hidden md:inline whitespace-nowrap text-[11px] font-bold text-zinc-700 tracking-wide">
+              {todayLabel()}
+            </span>
             <button className="p-2 hover:bg-zinc-100 transition-colors duration-200 rounded-full">
               <span className="material-symbols-outlined text-zinc-600">
                 notifications
@@ -202,13 +213,13 @@ export default function Layout() {
 
       {/* Side Navigation */}
       <aside
-        className={`fixed left-0 top-0 h-full w-64 bg-zinc-50 flex-col py-8 px-4 gap-4 pt-24 lg:pt-28 z-40 transform transition-transform duration-300 lg:translate-x-0 ${
+        className={`fixed left-0 top-0 h-full w-64 bg-zinc-50 flex-col py-8 px-4 gap-4 pt-24 lg:pt-28 z-40 transform transition-transform duration-300 overflow-hidden lg:translate-x-0 ${
           sidebarOpen
             ? "translate-x-0 flex"
             : "-translate-x-full lg:flex hidden lg:block"
         }`}
       >
-        <div className="px-4 mb-4">
+        <div className="px-4 mb-4 shrink-0">
           <div className="inline-block max-w-full">
             <h2 className="text-lg font-black text-violet-700 uppercase tracking-widest">
               Workday Hub
@@ -219,7 +230,7 @@ export default function Layout() {
           </div>
         </div>
 
-        <nav className="flex flex-col gap-1">
+        <nav className="flex flex-1 min-h-0 flex-col gap-1 overflow-y-auto pr-1">
           {filteredNavigation.map((item) => {
             const isActive =
               location.pathname === item.href ||
@@ -260,7 +271,7 @@ export default function Layout() {
           })}
         </nav>
 
-        <div className="mt-auto flex flex-col gap-1 border-t border-zinc-200 pt-6">
+        <div className="mt-auto shrink-0 flex flex-col gap-1 border-t border-zinc-200 pt-4">
           <div className="flex items-center gap-3 px-4 py-2 mb-1">
             <div className="h-10 w-10 rounded-full bg-primary text-white flex items-center justify-center font-bold text-sm">
               {user?.fullName?.charAt(0).toUpperCase() || "U"}

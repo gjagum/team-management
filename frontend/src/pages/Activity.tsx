@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import api from '../services/api';
 import Pagination from '../components/Pagination';
+import { useAuth } from '../contexts/AuthContext';
 import type { ActivityCategory, ActivityItem, ActivityResponse } from '../types';
 
 const FILTERS: { key: ActivityCategory; label: string }[] = [
@@ -34,6 +35,7 @@ export function relativeTime(iso: string): string {
 }
 
 export default function Activity() {
+  const { user } = useAuth();
   const [category, setCategory] = useState<ActivityCategory>('all');
   const [page, setPage] = useState(1);
   const [items, setItems] = useState<ActivityItem[]>([]);
@@ -69,7 +71,11 @@ export default function Activity() {
       <div>
         <h1 className="text-4xl md:text-5xl font-black text-on-surface tracking-tighter">Activity Log</h1>
         <p className="text-zinc-500 mt-2 whitespace-nowrap">
-          Every leave, overtime, people and system change, newest first.
+          {user?.role === 'ADMIN'
+            ? 'Every leave, overtime, people and system change, newest first.'
+            : user?.role === 'MANAGER' || user?.role === 'TEAM_LEADER'
+              ? "Your activity and your team's, newest first."
+              : 'Your own activity, newest first.'}
         </p>
       </div>
 
