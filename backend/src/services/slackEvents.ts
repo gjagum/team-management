@@ -1,8 +1,10 @@
 import { prisma } from '../db.ts';
+import { checkIn, checkOut } from './timeService.ts';
 
 /**
  * Shared handler for a Slack `message` event (used by both the HTTP Events API
- * webhook and the Socket Mode client). Keeps clock-in/clock-out logic in one place.
+ * webhook and the Socket Mode client). Timekeeping rules live in the
+ * time service so Slack and the web app behave identically.
  */
 export async function handleSlackEvent(event: any): Promise<void> {
   if (!event || event.type !== 'message' || event.bot_id || !event.text) return;
@@ -21,43 +23,17 @@ export async function handleSlackEvent(event: any): Promise<void> {
     return;
   }
 
-  const now = new Date();
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-
   const isCheckIn = text.includes('checkin');
   const isCheckOut = text.includes('checkout');
 
   if (isCheckIn) {
-    const existingLog = await prisma.timeLog.findUnique({
-      where: { employeeId_date: { employeeId: employee.id, date: today } },
-    });
-
-    if (!existingLog || !existingLog.clockIn) {
-      await prisma.timeLog.upsert({
-        where: { employeeId_date: { employeeId: employee.id, date: today } },
-        update: { clockIn: now },
-        create: {
-          employeeId: employee.id,
-          date: today,
-          clockIn: now,
-          source: 'SLACK',
-        },
-      });
-      console.log(`[SLACK] ${employee.user.fullName} clocked in at ${now.toISOString()}`);
+    const summary = await checkIn(employee.id, 'SLACK');
+    if (!summary.alreadyRecorded) {
+      console.log(`[SLACK] ${employee.user.fullName} clocked in at ${summary.clockIn}`);
     }
   } else if (isCheckOut) {
-    await prisma.timeLog.upsert({
-      where: { employeeId_date: { employeeId: employee.id, date: today } },
-      update: { clockOut: now },
-      create: {
-        employeeId: employee.id,
-        date: today,
-        clockOut: now,
-        source: 'SLACK',
-      },
-    });
-    console.log(`[SLACK] ${employee.user.fullName} clocked out at ${now.toISOString()}`);
+    const summary = await checkOut(employee.id, 'SLACK');
+    console.log(`[SLACK] ${employee.user.fullName} clocked out at ${summary.clockOut}`);
   }
 }
 
@@ -92,33 +68,18 @@ export async function handleSlackSlashCommand(payload: any): Promise<SlashReply>
     );
   }
 
-  const now = new Date();
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const key = { employeeId_date: { employeeId: employee.id, date: today } };
-
   if (command === '/checkin') {
-    const existingLog = await prisma.timeLog.findUnique({ where: key });
-    if (existingLog?.clockIn) {
-      return privately(`You already checked in today at ${slackTime(existingLog.clockIn)}.`);
+    const summary = await checkIn(employee.id, 'SLACK');
+    if (summary.alreadyRecorded && summary.clockIn) {
+      return privately(`You already checked in today at ${slackTime(new Date(summary.clockIn))}.`);
     }
-
-    await prisma.timeLog.upsert({
-      where: key,
-      update: { clockIn: now },
-      create: { employeeId: employee.id, date: today, clockIn: now, source: 'SLACK' },
-    });
-    console.log(`[SLACK] ${employee.user.fullName} checked in at ${now.toISOString()}`);
+    console.log(`[SLACK] ${employee.user.fullName} checked in at ${summary.clockIn}`);
     return { text: `Hi <@${slackId}>, have a great day!`, inChannel: true };
   }
 
   if (command === '/checkout') {
-    await prisma.timeLog.upsert({
-      where: key,
-      update: { clockOut: now },
-      create: { employeeId: employee.id, date: today, clockOut: now, source: 'SLACK' },
-    });
-    console.log(`[SLACK] ${employee.user.fullName} checked out at ${now.toISOString()}`);
+    const summary = await checkOut(employee.id, 'SLACK');
+    console.log(`[SLACK] ${employee.user.fullName} checked out at ${summary.clockOut}`);
     return { text: `:house: <@${slackId}>, thank you for today.`, inChannel: true };
   }
 

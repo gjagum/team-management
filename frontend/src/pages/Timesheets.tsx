@@ -21,6 +21,7 @@ interface TimesheetLog {
   clockIn: string | null;
   clockOut: string | null;
   notes: string;
+  employeeName?: string;
 }
 
 interface TimesheetSummary {
@@ -44,7 +45,7 @@ export default function Timesheets() {
   const { user } = useAuth();
   const { showNotification } = useNotification();
   const [employees, setEmployees] = useState<Employee[]>([]);
-  const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>('');
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>('ALL');
   const [startDate, setStartDate] = useState<string>(() => {
     const d = new Date();
     d.setDate(1);
@@ -56,7 +57,6 @@ export default function Timesheets() {
   });
   const [preview, setPreview] = useState<TimesheetPreview | null>(null);
   const [loading, setLoading] = useState(false);
-  const [generating, setGenerating] = useState(false);
 
   const isEmployee = user?.role === 'EMPLOYEE';
 
@@ -72,54 +72,91 @@ export default function Timesheets() {
     try {
       const res = await api.get<Employee[]>('/employees');
       setEmployees(res.data);
-      if (res.data.length > 0) setSelectedEmployeeId(res.data[0].id.toString());
+      // "All" stays the default; the preview aggregates every employee.
     } catch (err) {
       console.error('Failed to fetch employees', err);
     }
   };
 
   const fetchPreview = useCallback(async () => {
-    // For employees, we can proceed even if selectedEmployeeId isn't set yet if we use their token
-    // but the backend will override it anyway. However, for UI state, it's better to wait.
     if (!selectedEmployeeId || !startDate || !endDate) return;
     setLoading(true);
     try {
-      const res = await api.get<TimesheetPreview>(`/timesheets/preview?employeeId=${selectedEmployeeId}&startDate=${startDate}&endDate=${endDate}`);
-      setPreview(res.data);
+      if (selectedEmployeeId === 'ALL' && !isEmployee) {
+        if (employees.length === 0) {
+          setPreview(null);
+          return;
+        }
+        const results = await Promise.all(
+          employees.map((emp) =>
+            api.get<TimesheetPreview>(
+              `/timesheets/preview?employeeId=${emp.id}&startDate=${startDate}&endDate=${endDate}`,
+            ),
+          ),
+        );
+        const logs = results
+          .flatMap((res) =>
+            res.data.logs.map((log) => ({
+              ...log,
+              employeeName: res.data.employee.user.fullName,
+            })),
+          )
+          .sort((a, b) => a.date.localeCompare(b.date));
+
+        setPreview({
+          employee: results[0].data.employee,
+          logs,
+          summary: {
+            totalRegularHours: results.reduce((sum, r) => sum + r.data.summary.totalRegularHours, 0),
+            totalOvertimeHours: results.reduce((sum, r) => sum + r.data.summary.totalOvertimeHours, 0),
+            hourlyRate: 0,
+            otMultiplier: 0,
+            regularPay: 0,
+            overtimePay: 0,
+            grossPay: 0,
+            currency: results[0].data.summary.currency,
+          },
+        });
+      } else {
+        const res = await api.get<TimesheetPreview>(
+          `/timesheets/preview?employeeId=${selectedEmployeeId}&startDate=${startDate}&endDate=${endDate}`,
+        );
+        setPreview(res.data);
+      }
     } catch (err: any) {
       showNotification(err.response?.data?.error || 'Failed to load preview', 'error');
       setPreview(null);
     } finally {
       setLoading(false);
     }
-  }, [selectedEmployeeId, startDate, endDate, showNotification]);
+  }, [selectedEmployeeId, startDate, endDate, showNotification, employees, isEmployee]);
 
   useEffect(() => {
     fetchPreview();
   }, [fetchPreview]);
 
-  const handleDownload = async () => {
+  const handleExportCsv = () => {
     if (!preview) return;
-    setGenerating(true);
-    try {
-      const res = await api.post('/timesheets/generate', preview, { responseType: 'blob' });
-      const url = window.URL.createObjectURL(new Blob([res.data]));
-      const link = document.createElement('a');
-      link.href = url;
-      link.setAttribute('download', `Timesheet_${preview.employee.employeeCode}_${startDate}.pdf`);
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      showNotification('Timesheet generated successfully', 'success');
-    } catch (err) {
-      showNotification('Failed to generate PDF', 'error');
-    } finally {
-      setGenerating(false);
-    }
-  };
-
-  const formatCurrency = (val: number, currency: string = 'PHP') => {
-    return new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(val);
+    const header = ['Date', 'Name', 'Clock In', 'Clock Out', 'Regular Hrs', 'Overtime Hrs', 'Notes'];
+    const rows = preview.logs.map((log) => [
+      log.date.slice(0, 10),
+      log.employeeName ?? preview.employee.user.fullName,
+      log.clockIn ? new Date(log.clockIn).toISOString() : '',
+      log.clockOut ? new Date(log.clockOut).toISOString() : '',
+      log.regular.toFixed(2),
+      log.overtime.toFixed(2),
+      log.notes ?? '',
+    ]);
+    const cell = (value: string) => (/[",\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value);
+    const csv = [header, ...rows].map((row) => row.map(cell).join(',')).join('\r\n');
+    const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    const scope = selectedEmployeeId === 'ALL' ? 'ALL' : preview.employee.employeeCode;
+    link.download = `Timesheet_${scope}_${startDate}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
   };
 
   const formatTime = (isoString: string | null) => {
@@ -137,25 +174,26 @@ export default function Timesheets() {
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-8">
         <div>
                     <h1 className="text-4xl md:text-5xl font-black text-on-surface tracking-tighter">
-            Timesheet Generator
+            Timesheets
           </h1>
-          <p className="text-zinc-500 mt-1 max-w-md">
-            Generate professional reference timesheets for employees based on verified time logs.
+          <p className="text-zinc-500 mt-1 whitespace-nowrap">
+            Generate timesheets based on verified time logs.
           </p>
         </div>
       </div>
 
       {/* Configuration Bar */}
-      <div className="bg-surface-container-lowest editorial-shadow rounded-xl p-6 lg:p-8">
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div className="bg-surface-container-lowest editorial-shadow rounded-xl p-4">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           {!isEmployee && (
-            <div className="space-y-2">
-              <label className="text-label block">Select Employee</label>
+            <div className="space-y-1.5">
+              <label className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] block">Select Employee</label>
               <select
                 value={selectedEmployeeId}
                 onChange={(e) => setSelectedEmployeeId(e.target.value)}
-                className="w-full bg-zinc-50 border-none rounded-lg text-sm font-bold py-3 px-4 focus:ring-1 focus:ring-primary cursor-pointer"
+                className="w-full bg-zinc-50 border-none rounded-lg text-sm font-bold py-2 px-3 focus:ring-1 focus:ring-primary cursor-pointer"
               >
+                <option value="ALL">All</option>
                 {employees.map(emp => (
                   <option key={emp.id} value={emp.id}>{emp.user.fullName} ({emp.employeeCode})</option>
                 ))}
@@ -163,29 +201,29 @@ export default function Timesheets() {
             </div>
           )}
           {isEmployee && (
-            <div className="space-y-2">
-              <label className="text-label block">Employee</label>
-              <div className="w-full bg-zinc-100 border-none rounded-lg text-sm font-bold py-3 px-4 text-zinc-600">
+            <div className="space-y-1.5">
+              <label className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] block">Employee</label>
+              <div className="w-full bg-zinc-100 border-none rounded-lg text-sm font-bold py-2 px-3 text-zinc-600">
                 {user?.fullName} ({user?.employee?.employeeCode})
               </div>
             </div>
           )}
-          <div className="space-y-2">
-            <label className="text-label block">Start Date</label>
+          <div className="space-y-1.5">
+            <label className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] block">Start Date</label>
             <input
               type="date"
               value={startDate}
               onChange={(e) => setStartDate(e.target.value)}
-              className="w-full bg-zinc-50 border-none rounded-lg text-sm font-bold py-3 px-4 focus:ring-1 focus:ring-primary"
+              className="w-full bg-zinc-50 border-none rounded-lg text-sm font-bold py-2 px-3 focus:ring-1 focus:ring-primary"
             />
           </div>
-          <div className="space-y-2">
-            <label className="text-label block">End Date</label>
+          <div className="space-y-1.5">
+            <label className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] block">End Date</label>
             <input
               type="date"
               value={endDate}
               onChange={(e) => setEndDate(e.target.value)}
-              className="w-full bg-zinc-50 border-none rounded-lg text-sm font-bold py-3 px-4 focus:ring-1 focus:ring-primary"
+              className="w-full bg-zinc-50 border-none rounded-lg text-sm font-bold py-2 px-3 focus:ring-1 focus:ring-primary"
             />
           </div>
         </div>
@@ -197,81 +235,86 @@ export default function Timesheets() {
         </div>
       ) : preview ? (
         <>
-          {/* Summary Cards */}
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-            <div className="bg-surface-container-low p-6 rounded-xl border-b-4 border-zinc-200">
-              <span className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em]">Regular Time</span>
-              <h3 className="text-3xl font-black text-on-surface tracking-tighter mt-2">{preview.summary.totalRegularHours.toFixed(2)} <span className="text-sm font-bold text-zinc-400">HRS</span></h3>
-            </div>
-            <div className="bg-surface-container-low p-6 rounded-xl border-b-4 border-zinc-200">
-              <span className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em]">Overtime</span>
-              <h3 className="text-3xl font-black text-on-surface tracking-tighter mt-2">{preview.summary.totalOvertimeHours.toFixed(2)} <span className="text-sm font-bold text-zinc-400">HRS</span></h3>
-            </div>
-            <div className="bg-surface-container-low p-6 rounded-xl border-b-4 border-primary/20">
-              <span className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em]">Hourly Rate</span>
-              <h3 className="text-3xl font-black text-on-surface tracking-tighter mt-2">{formatCurrency(preview.summary.hourlyRate, preview.summary.currency)}</h3>
-            </div>
-            <div className="bg-primary p-6 rounded-xl editorial-shadow-lg flex flex-col justify-between">
-              <span className="text-[10px] font-bold text-white/60 uppercase tracking-widest">Gross Total</span>
-              <div className="flex items-end justify-between">
-                <h3 className="text-3xl font-black text-white tracking-tighter">{formatCurrency(preview.summary.grossPay, preview.summary.currency)}</h3>
-                <button
-                  type="button"
-                  onClick={handleDownload}
-                  disabled={generating}
-                  className="bg-white text-primary p-2 rounded-lg hover:scale-110 active:scale-95 transition-all shadow-md disabled:opacity-50"
-                  title="Download PDF Timesheet"
-                >
-                  <span className="material-symbols-outlined">{generating ? 'progress_activity' : 'file_download'}</span>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Detailed Logs Table */}
           <div className="bg-surface-container-low p-1 rounded-xl">
-            <div className="bg-surface-container-lowest editorial-shadow rounded-lg overflow-hidden">
+            <div className="bg-surface-container-lowest editorial-shadow rounded-lg overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
+                  {/* Totals sit above their own columns; Export shares the row and aligns to the bottom */}
+                  <tr>
+                    <th className="px-4 pt-4 align-bottom" colSpan={4} />
+                    <th className="px-4 pt-4 align-bottom text-center">
+                      <div className="mx-auto w-36 h-20 rounded-xl bg-surface-container-low border-b-4 border-primary/20 flex flex-col items-center justify-center">
+                        <span className="text-[9px] font-black text-zinc-700 uppercase tracking-[0.1em] leading-tight text-center">
+                          Total Regular Hrs
+                        </span>
+                        <span className="text-2xl font-black text-on-surface tracking-tighter">
+                          {preview.summary.totalRegularHours.toFixed(2)}
+                        </span>
+                      </div>
+                    </th>
+                    <th className="px-4 pt-4 align-bottom text-center">
+                      <div className="mx-auto w-36 h-20 rounded-xl bg-surface-container-low border-b-4 border-amber-200 flex flex-col items-center justify-center">
+                        <span className="text-[9px] font-black text-zinc-700 uppercase tracking-[0.1em] leading-tight text-center">
+                          Total Overtime Hrs
+                        </span>
+                        <span className="text-2xl font-black text-on-surface tracking-tighter">
+                          {preview.summary.totalOvertimeHours.toFixed(2)}
+                        </span>
+                      </div>
+                    </th>
+                    <th className="px-4 pt-4 align-bottom text-right">
+                      <button
+                        type="button"
+                        onClick={handleExportCsv}
+                        className="btn-toolbar bg-violet-800 hover:bg-violet-900 text-white shadow-lg shadow-violet-900/20 active:scale-95"
+                      >
+                        Export CSV
+                      </button>
+                    </th>
+                  </tr>
                   <tr className="bg-zinc-50">
-                    <th className="px-8 py-5 text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em]">Date</th>
-                    <th className="px-8 py-5 text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] text-center">Clock In</th>
-                    <th className="px-8 py-5 text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] text-center">Clock Out</th>
-                    <th className="px-8 py-5 text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] text-center">Regular (hrs)</th>
-                    <th className="px-8 py-5 text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] text-center">Overtime (hrs)</th>
-                    <th className="px-8 py-5 text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em]">Notes</th>
+                    <th className="px-4 py-2 text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em]">Date</th>
+                    <th className="px-4 py-2 text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em]">Name</th>
+                    <th className="px-4 py-2 text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] text-center">Clock In</th>
+                    <th className="px-4 py-2 text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] text-center">Clock Out</th>
+                    <th className="px-4 py-2 text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] text-center">Regular Hrs</th>
+                    <th className="px-4 py-2 text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] text-center">Overtime Hrs</th>
+                    <th className="px-4 py-2 text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em]">Notes</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100">
                   {preview.logs.map((log) => (
-                    <tr key={log.date} className="hover:bg-zinc-50/50 transition-colors duration-200">
-                      <td className="px-8 py-4">
-                        <span className="font-bold text-on-surface">{new Date(log.date).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}</span>
+                    <tr key={`${log.employeeName ?? ''}-${log.date}`} className="hover:bg-zinc-50/50 transition-colors duration-200">
+                      <td className="px-4 py-2">
+                        <span className="text-xs font-medium text-zinc-600 whitespace-nowrap">{new Date(log.date).toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' })}</span>
                       </td>
-                      <td className="px-8 py-4 text-center">
-                        <span className={`text-xs font-bold ${log.clockIn ? 'text-green-600' : 'text-zinc-300'}`}>
+                      <td className="px-4 py-2">
+                        <span className="text-xs font-medium text-zinc-600 whitespace-nowrap">{log.employeeName ?? preview.employee.user.fullName}</span>
+                      </td>
+                      <td className="px-4 py-2 text-center">
+                        <span className="text-xs font-medium text-zinc-600 whitespace-nowrap">
                           {formatTime(log.clockIn)}
                         </span>
                       </td>
-                      <td className="px-8 py-4 text-center">
-                        <span className={`text-xs font-bold ${log.clockOut ? 'text-amber-600' : 'text-zinc-300'}`}>
+                      <td className="px-4 py-2 text-center">
+                        <span className="text-xs font-medium text-zinc-600 whitespace-nowrap">
                           {formatTime(log.clockOut)}
                         </span>
                       </td>
-                      <td className="px-8 py-4 text-center">
-                        <span className="text-sm font-medium text-zinc-600">{log.regular.toFixed(2)}</span>
+                      <td className="px-4 py-2 text-center">
+                        <span className="text-xs font-medium text-zinc-600">{log.regular.toFixed(2)}</span>
                       </td>
-                      <td className="px-8 py-4 text-center">
-                        <span className={`text-sm font-bold ${log.overtime > 0 ? 'text-primary' : 'text-zinc-400'}`}>{log.overtime.toFixed(2)}</span>
+                      <td className="px-4 py-2 text-center">
+                        <span className="text-xs font-medium text-zinc-600">{log.overtime.toFixed(2)}</span>
                       </td>
-                      <td className="px-8 py-4">
-                        <p className="text-xs text-zinc-400 truncate max-w-xs">{log.notes || '—'}</p>
+                      <td className="px-4 py-2">
+                        <p className="text-xs font-medium text-zinc-600 truncate max-w-xs">{log.notes || '—'}</p>
                       </td>
                     </tr>
                   ))}
                   {preview.logs.length === 0 && (
                     <tr>
-                      <td colSpan={4} className="px-8 py-12 text-center text-zinc-400 text-sm font-medium italic">
+                      <td colSpan={7} className="px-4 py-10 text-center text-zinc-400 text-sm font-medium italic">
                         No time records found for this period.
                       </td>
                     </tr>
@@ -285,15 +328,6 @@ export default function Timesheets() {
             <p className="text-[10px] font-bold text-zinc-400 uppercase tracking-[0.2em]">
               Draft Reference Preview Only
             </p>
-            <button
-               type="button"
-               onClick={handleDownload}
-               disabled={generating}
-               className="flex items-center gap-2 text-primary font-bold text-[10px] uppercase tracking-widest hover:underline disabled:opacity-50"
-            >
-              <span className="material-symbols-outlined text-sm">print</span>
-              {generating ? 'Processing...' : 'Export Formal Timesheet PDF'}
-            </button>
           </div>
         </>
       ) : (

@@ -1,13 +1,15 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../services/api';
-import { LeaveRequest, OvertimeRecord, LeaveBalance, DashboardStats, ActivityItem, ActivityCategory } from '../types';
+import { LeaveRequest, OvertimeRecord, LeaveBalance, DashboardStats, ActivityItem, ActivityCategory, TimeLogSummary } from '../types';
 import { formatDate, getStatusColor, relativeTime } from '../utils/helpers';
 import { useAuth } from '../contexts/AuthContext';
 import { useNotification } from '../contexts/NotificationContext';
 
-const ACTIVITY_FILTERS: { key: ActivityCategory; label: string }[] = [
-  { key: 'all', label: 'All' },
+const fmtTime = (iso: string | null): string =>
+  iso ? new Date(iso).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }) : '—';
+
+const ACTIVITY_FILTERS: { key: ActivityCategory; label: string }[] = [  { key: 'all', label: 'All' },
   { key: 'leave', label: 'Leave' },
   { key: 'overtime', label: 'Overtime' },
   { key: 'employees', label: 'Employees' },
@@ -23,11 +25,43 @@ export default function Dashboard() {
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [activity, setActivity] = useState<ActivityItem[]>([]);
   const [activityFilter, setActivityFilter] = useState<ActivityCategory>('all');
+  const [timeState, setTimeState] = useState<TimeLogSummary | null>(null);
+  const [timeBusy, setTimeBusy] = useState(false);
   const { user } = useAuth();
 
   useEffect(() => {
     fetchData();
   }, []);
+
+  // Time clock for the signed-in user (web check-in / check-out).
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .get<TimeLogSummary>('/time/today')
+      .then((res) => {
+        if (!cancelled) setTimeState(res.data);
+      })
+      .catch(() => {
+        /* no employee profile or offline — the card simply stays hidden */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleTimeAction = async (action: 'check-in' | 'check-out') => {
+    if (!timeState || timeBusy) return;
+    setTimeBusy(true);
+    try {
+      const res = await api.post<TimeLogSummary>(`/time/${action}`);
+      setTimeState(res.data);
+      showNotification(action === 'check-in' ? 'Clocked in' : 'Clocked out', 'success');
+    } catch (error: any) {
+      showNotification(error.response?.data?.error || 'Time clock failed', 'error');
+    } finally {
+      setTimeBusy(false);
+    }
+  };
 
   // Admin dashboard pulls company-wide stats and the audit feed.
   useEffect(() => {
@@ -124,6 +158,69 @@ export default function Dashboard() {
           {dashboardCopy.subtitle}
         </p>
       </div>
+
+      {timeState && (
+        <div className="bg-surface-container-lowest editorial-shadow rounded-xl p-6">
+          <p className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] mb-4">Attendance</p>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {timeState.clockIn ? (
+              <div className="rounded-xl overflow-hidden border border-zinc-200">
+                <div className="bg-primary text-white text-center py-2.5 text-[11px] font-black uppercase tracking-[0.15em]">
+                  Clocked In
+                </div>
+                <div className="text-center py-4 text-2xl font-black text-on-surface tracking-tight">
+                  {fmtTime(timeState.clockIn)}
+                </div>
+              </div>
+            ) : (
+              <button
+                onClick={() => handleTimeAction('check-in')}
+                disabled={timeBusy}
+                className="h-24 w-full rounded-xl primary-gradient text-white text-xl font-black uppercase tracking-[0.15em] shadow-lg shadow-primary/20 transition-all active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {timeBusy ? 'Saving…' : 'Clock In'}
+              </button>
+            )}
+
+            {timeState.clockOut ? (
+              <div className="rounded-xl overflow-hidden border border-zinc-200">
+                <div className="bg-primary text-white text-center py-2.5 text-[11px] font-black uppercase tracking-[0.15em]">
+                  Clocked Out
+                </div>
+                <div className="text-center py-4 text-2xl font-black text-on-surface tracking-tight">
+                  {fmtTime(timeState.clockOut)}
+                </div>
+              </div>
+            ) : (
+              <button
+                onClick={() => handleTimeAction('check-out')}
+                disabled={timeBusy || !timeState.clockIn}
+                className={`h-24 w-full rounded-xl text-xl font-black uppercase tracking-[0.15em] transition-all active:scale-[0.98] disabled:cursor-not-allowed ${
+                  timeState.clockIn
+                    ? 'bg-violet-800 text-white shadow-lg shadow-violet-900/20'
+                    : 'bg-zinc-100 text-zinc-400'
+                }`}
+              >
+                {timeBusy ? 'Saving…' : 'Clock Out'}
+              </button>
+            )}
+          </div>
+
+          {timeState.state === 'WORKING' && (
+            <p className="text-sm text-zinc-600 mt-4">Don&apos;t forget to clock out.</p>
+          )}
+          {timeState.state === 'FINISHED' && (
+            <p className="text-sm font-medium text-emerald-700 mt-4">Thank you for your hard work today!</p>
+          )}
+          {timeState.unclosedDays > 0 && (
+            <p className="text-xs font-medium text-amber-600 mt-2">
+              {timeState.unclosedDays} previous day{timeState.unclosedDays !== 1 ? 's' : ''} without a
+              clock-out — ask a manager to close {timeState.unclosedDays !== 1 ? 'them' : 'it'}.
+            </p>
+          )}
+        </div>
+      )}
 
       {isAdmin && (
         <div className="space-y-6">
