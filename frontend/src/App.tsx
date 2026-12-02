@@ -16,6 +16,7 @@ import RBACManagement from './pages/RBACManagement.tsx';
 import Teams from './pages/Teams.tsx';
 import Timesheets from './pages/Timesheets.tsx';
 import { NotificationProvider } from './contexts/NotificationContext.tsx';
+import ChangePassword from './pages/ChangePassword.tsx';
 
 function PrivateRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
@@ -32,38 +33,55 @@ function PrivateRoute({ children }: { children: React.ReactNode }) {
 }
 
 
+function AppContent() {
+  const { user, loading } = useAuth();
+
+  if (loading) {
+    return <div className="flex items-center justify-center min-h-screen">Loading...</div>;
+  }
+
+  // Temporary password: first sign-in, or after an admin reset.
+  if (user?.mustChangePassword) {
+    return <ChangePassword />;
+  }
+
+  return (
+    <Routes>
+      <Route path="/login" element={<Login />} />
+      <Route
+        path="/"
+        element={
+          <PrivateRoute>
+            <Layout />
+          </PrivateRoute>
+        }
+      >
+        <Route index element={<Dashboard />} />
+        <Route path="dashboard" element={<Dashboard />} />
+        <Route path="leaves" element={<Leaves />} />
+        <Route path="leaves/monitor" element={<Leaves />} />
+        <Route path="overtime" element={<Overtime />} />
+        <Route path="overtime/company" element={<Overtime />} />
+        <Route path="users" element={<Users />} />
+        <Route path="activity" element={<Activity />} />
+        <Route path="employees" element={<Navigate to="/users" replace />} />
+        <Route path="employees/:id" element={<EmployeeDetail />} />
+        <Route path="schedules" element={<Schedules />} />
+        <Route path="settings" element={<Settings />} />
+        <Route path="rbac" element={<RBACManagement />} />
+        <Route path="timesheets" element={<Timesheets />} />
+        <Route path="teams" element={<Teams />} />
+      </Route>
+    </Routes>
+  );
+}
+
 function App() {
   return (
     <NotificationProvider>
       <AuthProvider>
         <SettingsProvider>
-          <Routes>
-            <Route path="/login" element={<Login />} />
-            <Route
-              path="/"
-              element={
-                <PrivateRoute>
-                  <Layout />
-                </PrivateRoute>
-              }
-            >
-              <Route index element={<Dashboard />} />
-              <Route path="dashboard" element={<Dashboard />} />
-              <Route path="leaves" element={<Leaves />} />
-              <Route path="leaves/monitor" element={<Leaves />} />
-              <Route path="overtime" element={<Overtime />} />
-              <Route path="overtime/company" element={<Overtime />} />
-              <Route path="users" element={<Users />} />
-              <Route path="activity" element={<Activity />} />
-              <Route path="employees" element={<Navigate to="/users" replace />} />
-              <Route path="employees/:id" element={<EmployeeDetail />} />
-              <Route path="schedules" element={<Schedules />} />
-              <Route path="settings" element={<Settings />} />
-              <Route path="rbac" element={<RBACManagement />} />
-              <Route path="timesheets" element={<Timesheets />} />
-              <Route path="teams" element={<Teams />} />
-            </Route>
-          </Routes>
+          <AppContent />
         </SettingsProvider>
       </AuthProvider>
     </NotificationProvider>

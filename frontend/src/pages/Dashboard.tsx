@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../services/api';
 import { LeaveRequest, OvertimeRecord, LeaveBalance, DashboardStats, ActivityItem, ActivityCategory, TimeLogSummary } from '../types';
-import { formatDate, getStatusColor, relativeTime } from '../utils/helpers';
+import { formatDate, formatDateTime, getStatusColor, relativeTime } from '../utils/helpers';
 import { useAuth } from '../contexts/AuthContext';
 import { useNotification } from '../contexts/NotificationContext';
 
@@ -231,7 +231,7 @@ export default function Dashboard() {
             {statCard('Pending Leave Requests', stats ? String(stats.pendingLeaves) : '—', 'pending_actions')}
             {statCard(
               'Leave Utilization',
-              stats ? `${stats.leaveUtilization.used} / ${stats.leaveUtilization.total} days` : '—',
+              stats ? `${stats.leaveUtilization.used.toFixed(1)} / ${stats.leaveUtilization.total.toFixed(1)} days` : '-',
               'pie_chart',
               stats ? `${stats.leaveUtilization.percent}% used` : undefined,
             )}
@@ -292,7 +292,7 @@ export default function Dashboard() {
                           {item.actor}
                           <span className="font-medium text-zinc-500"> — {item.summary.toLowerCase()}</span>
                         </p>
-                        <p className="text-[11px] text-zinc-400">{new Date(item.at).toLocaleString()}</p>
+                        <p className="text-[11px] text-zinc-400">{formatDateTime(item.at)}</p>
                       </div>
                       <span className="text-[11px] font-bold text-zinc-400 whitespace-nowrap">
                         {relativeTime(item.at)}
@@ -325,10 +325,10 @@ export default function Dashboard() {
               </div>
               <div className="flex items-end justify-between">
                 <h3 className="text-5xl font-black text-on-surface tracking-tighter">
-                  {leaveBalance?.availableLeaves || 0}
+                  {Number(leaveBalance?.availableLeaves || 0).toFixed(1)}
                 </h3>
                 <span className="text-zinc-500 text-xs font-bold mb-2">
-                  of {leaveBalance?.totalLeaves || 0} days
+                  of {Number(leaveBalance?.totalLeaves || 0).toFixed(1)} days
                 </span>
               </div>
             </div>

@@ -99,7 +99,7 @@ export default function Layout() {
       name: "Timesheets",
       href: "/timesheets",
       icon: "receipt_long",
-      roles: ["ADMIN", "MANAGER", "EMPLOYEE"],
+      roles: ["ADMIN", "MANAGER", "TEAM_LEADER", "EMPLOYEE"],
     },
     {
       name: "Teams",
@@ -187,14 +187,16 @@ export default function Layout() {
                 notifications
               </span>
             </button>
-            <Link
-              to="/settings"
-              className="p-2 hover:bg-zinc-100 transition-colors duration-200 rounded-full"
-            >
-              <span className="material-symbols-outlined text-zinc-600">
-                settings
-              </span>
-            </Link>
+            {user?.role === 'ADMIN' && (
+              <Link
+                to="/settings"
+                className="p-2 hover:bg-zinc-100 transition-colors duration-200 rounded-full"
+              >
+                <span className="material-symbols-outlined text-zinc-600">
+                  settings
+                </span>
+              </Link>
+            )}
             <div className="h-8 w-8 rounded-full overflow-hidden bg-primary flex items-center justify-center text-white text-sm font-bold">
               {user?.fullName?.charAt(0).toUpperCase() || "U"}
             </div>

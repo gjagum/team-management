@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
-import { authMiddleware, requirePermission } from '../middleware/auth.ts';
+import { authMiddleware, requirePermission, requireRole, auditLog } from '../middleware/auth.ts';
 import { prisma } from '../db.ts';
 
 const timesheetsRouter = new Hono();
@@ -19,6 +19,38 @@ async function getEmployeeByUserId(userId: number) {
   });
 }
 
+/**
+ * Employees the caller may see in Timesheets.
+ *   ADMIN                        -> null (everyone)
+ *   MANAGER / TEAM_LEADER        -> their own record + members of teams they lead
+ *   EMPLOYEE                     -> only their own record
+ */
+async function visibleEmployeeIds(c: any): Promise<number[] | null> {
+  const { userId, role } = c.user;
+
+  if (role === 'ADMIN') return null;
+
+  const me = await prisma.employee.findUnique({ where: { userId } });
+  if (!me) return [];
+
+  if (role === 'MANAGER' || role === 'TEAM_LEADER') {
+    const teams = await prisma.team.findMany({
+      where: { OR: [{ teamLeaderId: me.id }, { alternateApproverId: me.id }] },
+      select: { id: true },
+    });
+    const teamIds = teams.map((team) => team.id);
+    const members = teamIds.length
+      ? await prisma.employee.findMany({
+          where: { teamId: { in: teamIds } },
+          select: { id: true },
+        })
+      : [];
+    return [...new Set([me.id, ...members.map((member) => member.id)])];
+  }
+
+  return [me.id];
+}
+
 // Utility to parse "HH:mm" to minutes
 function parseTimeToMinutes(timeStr: string): number {
   if (!timeStr) return 0;
@@ -34,6 +66,100 @@ function formatCurrency(value: number, currency: string = 'PHP'): string {
     maximumFractionDigits: 2,
   }).format(value) + ' ' + currency;
 }
+
+// Employees visible to the caller in this module (admin: everyone,
+// manager/team leader: own record + team members, employee: self).
+timesheetsRouter.get('/employees', requirePermission('reports.view'), async (c: any) => {
+  const allowed = await visibleEmployeeIds(c);
+
+  const employees = await prisma.employee.findMany({
+    where: allowed === null ? {} : { id: { in: allowed } },
+    include: {
+      user: {
+        select: { fullName: true, email: true },
+      },
+      team: {
+        select: { id: true, name: true },
+      },
+    },
+    orderBy: { createdAt: 'desc' },
+  });
+
+  return c.json(employees);
+});
+
+/**
+ * Correct an employee's clock in / clock out for one day.
+ * Admins may touch anyone; managers/team leaders only their own team members.
+ */
+timesheetsRouter.put(
+  '/time-log',
+  requireRole('ADMIN', 'MANAGER', 'TEAM_LEADER'),
+  async (c: any) => {
+    const body = await c.req.json();
+    const employeeId = parseInt(body.employeeId);
+    const dateStr = String(body.date || '');
+
+    if (!employeeId || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+      return c.json({ error: 'employeeId and date (YYYY-MM-DD) are required' }, 400);
+    }
+
+    const allowed = await visibleEmployeeIds(c);
+    if (allowed !== null && !allowed.includes(employeeId)) {
+      return c.json({ error: 'You can only edit timesheets for your team' }, 403);
+    }
+
+    const employee = await prisma.employee.findUnique({ where: { id: employeeId } });
+    if (!employee) return c.json({ error: 'Employee not found' }, 404);
+
+    const parseTime = (value: unknown): Date | null | undefined => {
+      if (value === null || value === undefined || value === '') return null;
+      const parsed = new Date(String(value));
+      return Number.isNaN(parsed.getTime()) ? undefined : parsed;
+    };
+
+    const clockIn = parseTime(body.clockIn);
+    const clockOut = parseTime(body.clockOut);
+
+    if (clockIn === undefined || clockOut === undefined) {
+      return c.json({ error: 'Invalid clock in/out time' }, 400);
+    }
+    if (clockIn && clockOut && clockOut <= clockIn) {
+      return c.json({ error: 'Clock out must be after clock in' }, 400);
+    }
+
+    // Same bucket as timeService: local calendar date stored as UTC midnight.
+    const date = new Date(`${dateStr}T00:00:00.000Z`);
+    const existing = await prisma.timeLog.findUnique({
+      where: { employeeId_date: { employeeId, date } },
+    });
+
+    if (!clockIn && !clockOut) {
+      if (existing) {
+        await prisma.timeLog.delete({ where: { id: existing.id } });
+        await auditLog(c.user.userId, 'DELETE', 'time_log', existing.id, existing, null);
+      }
+      return c.json({ deleted: true });
+    }
+
+    const log = await prisma.timeLog.upsert({
+      where: { employeeId_date: { employeeId, date } },
+      create: { employeeId, date, clockIn, clockOut, source: 'MANUAL' },
+      update: { clockIn, clockOut, source: 'MANUAL' },
+    });
+
+    await auditLog(
+      c.user.userId,
+      existing ? 'UPDATE' : 'CREATE',
+      'time_log',
+      log.id,
+      existing,
+      log,
+    );
+
+    return c.json(log);
+  },
+);
 
 // Get timesheet data preview
 timesheetsRouter.get('/preview', requirePermission('reports.view'), async (c: any) => {
@@ -52,6 +178,12 @@ timesheetsRouter.get('/preview', requirePermission('reports.view'), async (c: an
     employeeId = employee.id;
   } else if (!employeeId) {
     return c.json({ error: 'Missing employeeId' }, 400);
+  }
+
+  // Managers and team leaders are limited to their own teams.
+  const allowed = await visibleEmployeeIds(c);
+  if (allowed !== null && !allowed.includes(employeeId)) {
+    return c.json({ error: 'You can only view timesheets for your team' }, 403);
   }
 
   const employee = await prisma.employee.findUnique({
@@ -178,6 +310,12 @@ timesheetsRouter.post('/generate', requirePermission('reports.export'), async (c
       if (!actualEmployee || actualEmployee.id !== requestedEmployee.id) {
         return c.json({ error: 'Unauthorized: You can only generate your own timesheet' }, 403);
       }
+    }
+
+    // Managers and team leaders can only export their own team.
+    const allowedEmployees = await visibleEmployeeIds(c);
+    if (allowedEmployees !== null && !allowedEmployees.includes(Number(requestedEmployee.id))) {
+      return c.json({ error: 'You can only generate timesheets for your team' }, 403);
     }
 
     const employee = requestedEmployee;

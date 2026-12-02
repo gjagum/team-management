@@ -133,6 +133,7 @@ export default function Leaves() {
   const handleExport = () => {
     const header = [
       'Name',
+      'Date Hired',
       'Email',
       'Paid Vacation Leave - Total Allocation',
       'Paid Vacation Leave - Used Days',
@@ -141,6 +142,7 @@ export default function Leaves() {
     ];
     const rows = overview.map((row) => [
       row.name,
+      formatDate(row.hireDate),
       row.email,
       String(row.vacation.totalLeaves),
       String(row.vacation.usedLeaves),
@@ -237,9 +239,9 @@ export default function Leaves() {
     <div className="border border-zinc-200 rounded-xl p-5 bg-surface-container-lowest">
       <h2 className="text-base font-black text-on-surface tracking-tight mb-3">{title}</h2>
       <div className="grid grid-cols-3 gap-3">
-        {summaryCard('Total Allocation', Number(data?.totalLeaves ?? 0).toFixed(2), 'border-primary/20')}
-        {summaryCard('Used Days', Number(data?.usedLeaves ?? 0).toFixed(2), 'border-amber-200')}
-        {summaryCard('Available Days', Number(data?.availableLeaves ?? 0).toFixed(2), 'border-emerald-200')}
+        {summaryCard('Total Allocation', Number(data?.totalLeaves ?? 0).toFixed(1), 'border-primary/20')}
+        {summaryCard('Used Days', Number(data?.usedLeaves ?? 0).toFixed(1), 'border-amber-200')}
+        {summaryCard('Available Days', Number(data?.availableLeaves ?? 0).toFixed(1), 'border-emerald-200')}
       </div>
     </div>
   );
@@ -419,6 +421,7 @@ export default function Leaves() {
                   <tr className="bg-zinc-50">
                     {isAdmin && <th className={mth} rowSpan={2}>Team</th>}
                     <th className={mth} rowSpan={2}>Name</th>
+                    <th className={mth} rowSpan={2}>Date Hired</th>
                     <th className={`${mth} text-center`} colSpan={2}>Paid Vacation Leave</th>
                     <th className={`${mth} text-center`} colSpan={2}>Paid Sick Leave</th>
                   </tr>
@@ -434,15 +437,16 @@ export default function Leaves() {
                     <tr key={row.employeeId} className="hover:bg-zinc-50 transition-colors duration-200">
                       {isAdmin && <td className={`${mtd} whitespace-nowrap`}>{row.team || '—'}</td>}
                       <td className={`${mtd} font-bold text-on-surface whitespace-nowrap`}>{row.name}</td>
-                      <td className={`${mtd} text-center`}>{Number(row.vacation.totalLeaves).toFixed(2)}</td>
-                      <td className={`${mtd} text-center`}>{Number(row.vacation.usedLeaves).toFixed(2)}</td>
-                      <td className={`${mtd} text-center`}>{Number(row.sick.totalLeaves).toFixed(2)}</td>
-                      <td className={`${mtd} text-center`}>{Number(row.sick.usedLeaves).toFixed(2)}</td>
+                      <td className={`${mtd} whitespace-nowrap`}>{formatDate(row.hireDate)}</td>
+                      <td className={`${mtd} text-center`}>{Number(row.vacation.totalLeaves).toFixed(1)}</td>
+                      <td className={`${mtd} text-center`}>{Number(row.vacation.usedLeaves).toFixed(1)}</td>
+                      <td className={`${mtd} text-center`}>{Number(row.sick.totalLeaves).toFixed(1)}</td>
+                      <td className={`${mtd} text-center`}>{Number(row.sick.usedLeaves).toFixed(1)}</td>
                     </tr>
                   ))}
                   {overview.length === 0 && (
                     <tr>
-                      <td colSpan={isAdmin ? 6 : 5} className="px-6 py-8 text-center text-zinc-400 font-medium">
+                      <td colSpan={isAdmin ? 7 : 6} className="px-6 py-8 text-center text-zinc-400 font-medium">
                         {isAdmin ? 'No employees yet.' : 'No employees are assigned to your team yet.'}
                       </td>
                     </tr>

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api from '../services/api';
+import { formatDate } from '../utils/helpers';
 import { Employee, User as UserType } from '../types';
 
 export default function Employees() {
@@ -94,11 +95,7 @@ export default function Employees() {
                   </td>
                   <td className="px-8 py-6">
                     <p className="text-zinc-500 text-sm font-medium">
-                      {new Date(employee.hireDate).toLocaleDateString('en-US', {
-                        year: 'numeric',
-                        month: 'short',
-                        day: 'numeric',
-                      })}
+                      {formatDate(employee.hireDate)}
                     </p>
                   </td>
                   <td className="px-8 py-6">
