@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import api from '../services/api';
 import Pagination from '../components/Pagination';
 import { useAuth } from '../contexts/AuthContext';
+import { formatDateTime } from '../utils/helpers';
 import type { ActivityCategory, ActivityItem, ActivityResponse } from '../types';
 
 const FILTERS: { key: ActivityCategory; label: string }[] = [
@@ -14,25 +15,8 @@ const FILTERS: { key: ActivityCategory; label: string }[] = [
 
 const PAGE_SIZE = 15;
 
-const CATEGORY_STYLE: Record<string, string> = {
-  leave: 'bg-primary/10 text-primary',
-  overtime: 'bg-amber-50 text-amber-700',
-  employees: 'bg-emerald-50 text-emerald-700',
-  system: 'bg-zinc-100 text-zinc-600',
-};
-
-export function relativeTime(iso: string): string {
-  const then = new Date(iso).getTime();
-  const diff = Date.now() - then;
-  const minutes = Math.round(diff / 60000);
-  if (minutes < 1) return 'just now';
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.round(hours / 24);
-  if (days < 7) return `${days}d ago`;
-  return new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-}
+const th = 'px-4 py-2 text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] whitespace-nowrap';
+const td = 'px-4 py-1.5 text-xs text-zinc-600 align-middle';
 
 export default function Activity() {
   const { user } = useAuth();
@@ -104,35 +88,41 @@ export default function Activity() {
             <div className="flex items-center justify-center h-40">
               <span className="material-symbols-outlined animate-spin text-primary text-3xl">progress_activity</span>
             </div>
-          ) : items.length === 0 ? (
-            <div className="p-12 text-center">
-              <span className="material-symbols-outlined text-zinc-300 text-5xl mb-4 block">history</span>
-              <p className="text-zinc-400 font-medium">No activity yet.</p>
-            </div>
           ) : (
-            <ul className="divide-y divide-zinc-100">
-              {items.map((item) => (
-                <li key={item.id} className="flex items-center gap-4 px-6 py-3 hover:bg-zinc-50 transition-colors">
-                  <span
-                    className={`px-2.5 py-1 rounded text-[9px] font-bold uppercase tracking-wider ${
-                      CATEGORY_STYLE[item.category] || CATEGORY_STYLE.system
-                    }`}
-                  >
-                    {item.category}
-                  </span>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm font-bold text-on-surface tracking-tight truncate">
-                      {item.actor}
-                      <span className="font-medium text-zinc-500"> — {item.summary.toLowerCase()}</span>
-                    </p>
-                    <p className="text-[11px] text-zinc-400">{new Date(item.at).toLocaleString()}</p>
-                  </div>
-                  <span className="text-[11px] font-bold text-zinc-400 whitespace-nowrap">
-                    {relativeTime(item.at)}
-                  </span>
-                </li>
-              ))}
-            </ul>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-zinc-50">
+                    <th className={th}>Category</th>
+                    <th className={th}>Date</th>
+                    <th className={th}>Time</th>
+                    <th className={th}>User</th>
+                    <th className={th}>Activity</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-100">
+                  {items.map((item) => {
+                    const [date, time] = formatDateTime(item.at).split(', ');
+                    return (
+                      <tr key={item.id} className="hover:bg-zinc-50 transition-colors duration-200">
+                        <td className={`${td} whitespace-nowrap capitalize`}>{item.category}</td>
+                        <td className={`${td} whitespace-nowrap`}>{date}</td>
+                        <td className={`${td} whitespace-nowrap`}>{time}</td>
+                        <td className={`${td} whitespace-nowrap font-medium text-zinc-700`}>{item.actor}</td>
+                        <td className={td}>{item.summary.toLowerCase()}</td>
+                      </tr>
+                    );
+                  })}
+                  {items.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="px-4 py-12 text-center text-zinc-400 font-medium">
+                        No activity yet.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
           )}
           <Pagination page={page} pageSize={PAGE_SIZE} total={total} onPageChange={setPage} />
         </div>

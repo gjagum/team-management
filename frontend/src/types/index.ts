@@ -4,6 +4,7 @@ export interface User {
   fullName: string;
   role: "ADMIN" | "MANAGER" | "TEAM_LEADER" | "EMPLOYEE";
   isActive?: boolean;
+  mustChangePassword?: boolean;
   employee?: {
     id: number;
     employeeCode: string;
@@ -156,6 +157,7 @@ export interface LeaveOverviewRow {
   name: string;
   email: string;
   team?: string | null;
+  hireDate: string;
   year: number;
   vacation: { totalLeaves: number; usedLeaves: number; availableLeaves: number };
   sick: { totalLeaves: number; usedLeaves: number; availableLeaves: number };

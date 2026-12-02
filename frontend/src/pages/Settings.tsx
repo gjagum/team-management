@@ -67,6 +67,9 @@ const CURRENCY_OPTIONS = [
 const inputBaseClass = 'w-full px-4 py-3 bg-surface-container-low border-none rounded-lg text-sm font-medium focus:ring-1 focus:ring-primary focus:outline-none transition-all';
 const inputChangedClass = 'ring-1 ring-primary/30 bg-primary/5';
 
+// Preferred order inside a category (API returns keys alphabetically).
+const SETTING_ORDER = ['leave.annual_vacation_allowance', 'leave.annual_sick_allowance'];
+
 export default function Settings() {
   const { user } = useAuth();
   const { refreshSettings } = useSettings();
@@ -311,6 +314,13 @@ export default function Settings() {
         const catSettings = grouped[catKey];
         if (!catSettings || catSettings.length === 0) return null;
 
+        const orderedSettings = [...catSettings].sort((a, b) => {
+          const ai = SETTING_ORDER.indexOf(a.key);
+          const bi = SETTING_ORDER.indexOf(b.key);
+          if (ai === -1 && bi === -1) return 0;
+          return (ai === -1 ? Number.MAX_SAFE_INTEGER : ai) - (bi === -1 ? Number.MAX_SAFE_INTEGER : bi);
+        });
+
         return (
           <div key={catKey} className="bg-surface-container-low p-1 rounded-xl">
             <div className="bg-surface-container-lowest editorial-shadow rounded-lg overflow-hidden">
@@ -329,7 +339,7 @@ export default function Settings() {
 
               {/* Settings rows */}
               <div className="divide-y divide-zinc-100">
-                {catSettings.map((setting) => {
+                {orderedSettings.map((setting) => {
                   const isChanged = (editedValues[setting.key] ?? setting.value) !== originalValues[setting.key];
                   return (
                     <div

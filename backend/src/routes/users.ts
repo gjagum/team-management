@@ -60,6 +60,8 @@ usersRouter.post('/', requirePermission('users.create'), async (c) => {
         passwordHash,
         fullName: data.fullName,
         role: data.role || 'EMPLOYEE',
+        // One-time password change is required at the first sign-in.
+        mustChangePassword: true,
       },
     });
 
@@ -137,12 +139,22 @@ usersRouter.put('/:id', requirePermission('users.update'), async (c) => {
   if (data.fullName) updateData.fullName = data.fullName;
   if (data.role) updateData.role = data.role;
   if (data.isActive !== undefined) updateData.isActive = data.isActive;
-  if (data.password) updateData.passwordHash = await bcrypt.hash(data.password, 10);
+  if (data.password) {
+    updateData.passwordHash = await bcrypt.hash(data.password, 10);
+    // The temporary password must be replaced by the user at their next sign-in.
+    updateData.mustChangePassword = true;
+  }
 
   const user = await prisma.user.update({
     where: { id },
     data: updateData,
   });
+
+  // A password set by an admin signs the account out everywhere; the next
+  // sign-in uses the temporary password and forces a change.
+  if (data.password) {
+    await prisma.session.deleteMany({ where: { userId: id } });
+  }
 
   await auditLog(c.user!.userId, 'UPDATE', 'user', id, oldUser, user);
 

@@ -1,13 +1,15 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useMemo } from 'react';
 import api from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
 import { useNotification } from '../contexts/NotificationContext';
+import { formatDate } from '../utils/helpers';
 
 interface Employee {
   id: number;
   employeeCode: string;
   position: string | null;
   salary: number | null;
+  team?: { id: number; name: string } | null;
   user: {
     fullName: string;
     email: string;
@@ -21,6 +23,7 @@ interface TimesheetLog {
   clockIn: string | null;
   clockOut: string | null;
   notes: string;
+  employeeId?: number;
   employeeName?: string;
 }
 
@@ -46,6 +49,7 @@ export default function Timesheets() {
   const { showNotification } = useNotification();
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>('ALL');
+  const [teamFilter, setTeamFilter] = useState<string>('ALL');
   const [startDate, setStartDate] = useState<string>(() => {
     const d = new Date();
     d.setDate(1);
@@ -57,8 +61,44 @@ export default function Timesheets() {
   });
   const [preview, setPreview] = useState<TimesheetPreview | null>(null);
   const [loading, setLoading] = useState(false);
+  const [editingLog, setEditingLog] = useState<{
+    employeeId: number;
+    employeeName: string;
+    date: string;
+    clockIn: string;
+    clockOut: string;
+  } | null>(null);
+  const [savingLog, setSavingLog] = useState(false);
 
   const isEmployee = user?.role === 'EMPLOYEE';
+  const isAdmin = user?.role === 'ADMIN';
+  // Admins, managers and team leaders may correct clock in/out; employees cannot.
+  const canEdit = !isEmployee;
+
+  const employeeTeams = useMemo(() => {
+    const map = new Map<number, string>();
+    employees.forEach((employee) => {
+      if (employee.team) map.set(employee.team.id, employee.team.name);
+    });
+    return [...map.entries()].sort((a, b) => a[1].localeCompare(b[1]));
+  }, [employees]);
+
+  const hasUnassignedEmployees = useMemo(() => employees.some((e) => !e.team), [employees]);
+
+  // Admin-only Team filter; managers already receive a pre-scoped list.
+  const visibleEmployees = useMemo(() => {
+    if (teamFilter === 'ALL') return employees;
+    if (teamFilter === 'NONE') return employees.filter((e) => !e.team);
+    return employees.filter((e) => e.team?.id === Number(teamFilter));
+  }, [employees, teamFilter]);
+
+  // Keep the employee selection valid when the team changes.
+  useEffect(() => {
+    if (selectedEmployeeId === 'ALL') return;
+    if (!visibleEmployees.some((e) => String(e.id) === selectedEmployeeId)) {
+      setSelectedEmployeeId('ALL');
+    }
+  }, [visibleEmployees, selectedEmployeeId]);
 
   useEffect(() => {
     if (isEmployee && user?.employee) {
@@ -70,9 +110,10 @@ export default function Timesheets() {
 
   const fetchEmployees = async () => {
     try {
-      const res = await api.get<Employee[]>('/employees');
+      // Scoped by the API: everyone for admins, own team for managers.
+      const res = await api.get<Employee[]>('/timesheets/employees');
       setEmployees(res.data);
-      // "All" stays the default; the preview aggregates every employee.
+      // "All" stays the default; the preview aggregates the visible employees.
     } catch (err) {
       console.error('Failed to fetch employees', err);
     }
@@ -83,12 +124,12 @@ export default function Timesheets() {
     setLoading(true);
     try {
       if (selectedEmployeeId === 'ALL' && !isEmployee) {
-        if (employees.length === 0) {
+        if (visibleEmployees.length === 0) {
           setPreview(null);
           return;
         }
         const results = await Promise.all(
-          employees.map((emp) =>
+          visibleEmployees.map((emp) =>
             api.get<TimesheetPreview>(
               `/timesheets/preview?employeeId=${emp.id}&startDate=${startDate}&endDate=${endDate}`,
             ),
@@ -98,6 +139,7 @@ export default function Timesheets() {
           .flatMap((res) =>
             res.data.logs.map((log) => ({
               ...log,
+              employeeId: res.data.employee.id,
               employeeName: res.data.employee.user.fullName,
             })),
           )
@@ -121,7 +163,13 @@ export default function Timesheets() {
         const res = await api.get<TimesheetPreview>(
           `/timesheets/preview?employeeId=${selectedEmployeeId}&startDate=${startDate}&endDate=${endDate}`,
         );
-        setPreview(res.data);
+        setPreview({
+          ...res.data,
+          logs: res.data.logs.map((log) => ({
+            ...log,
+            employeeId: res.data.employee.id,
+          })),
+        });
       }
     } catch (err: any) {
       showNotification(err.response?.data?.error || 'Failed to load preview', 'error');
@@ -129,7 +177,7 @@ export default function Timesheets() {
     } finally {
       setLoading(false);
     }
-  }, [selectedEmployeeId, startDate, endDate, showNotification, employees, isEmployee]);
+  }, [selectedEmployeeId, startDate, endDate, showNotification, visibleEmployees, isEmployee]);
 
   useEffect(() => {
     fetchPreview();
@@ -168,6 +216,56 @@ export default function Timesheets() {
     });
   };
 
+  // ISO timestamp -> value for <input type="datetime-local"> in local time.
+  const toLocalInput = (isoString: string | null) => {
+    if (!isoString) return '';
+    const d = new Date(isoString);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+
+  const openEdit = (log: TimesheetLog) => {
+    const employeeId = log.employeeId ?? preview?.employee.id;
+    if (!employeeId) return;
+    setEditingLog({
+      employeeId,
+      employeeName: log.employeeName ?? preview?.employee.user.fullName ?? '',
+      date: log.date.slice(0, 10),
+      clockIn: toLocalInput(log.clockIn),
+      clockOut: toLocalInput(log.clockOut),
+    });
+  };
+
+  const handleSaveTimeLog = async () => {
+    if (!editingLog) return;
+
+    if (
+      editingLog.clockIn &&
+      editingLog.clockOut &&
+      new Date(editingLog.clockOut) <= new Date(editingLog.clockIn)
+    ) {
+      showNotification('Clock out must be after clock in', 'error');
+      return;
+    }
+
+    setSavingLog(true);
+    try {
+      await api.put('/timesheets/time-log', {
+        employeeId: editingLog.employeeId,
+        date: editingLog.date,
+        clockIn: editingLog.clockIn ? new Date(editingLog.clockIn).toISOString() : null,
+        clockOut: editingLog.clockOut ? new Date(editingLog.clockOut).toISOString() : null,
+      });
+      showNotification('Time log updated', 'success');
+      setEditingLog(null);
+      await fetchPreview();
+    } catch (err: any) {
+      showNotification(err.response?.data?.error || 'Failed to update time log', 'error');
+    } finally {
+      setSavingLog(false);
+    }
+  };
+
   return (
     <div className="space-y-6 animate-fade-in">
       {/* Header */}
@@ -177,14 +275,34 @@ export default function Timesheets() {
             Timesheets
           </h1>
           <p className="text-zinc-500 mt-1 whitespace-nowrap">
-            Generate timesheets based on verified time logs.
+            {isEmployee
+              ? 'Your timesheet, built from verified time logs.'
+              : canEdit && user?.role !== 'ADMIN'
+                ? 'Review and correct clock in/out for your team.'
+                : 'Generate timesheets based on verified time logs.'}
           </p>
         </div>
       </div>
 
       {/* Configuration Bar */}
       <div className="bg-surface-container-lowest editorial-shadow rounded-xl p-4">
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <div className={`grid grid-cols-1 gap-3 ${isAdmin ? 'md:grid-cols-2 lg:grid-cols-4' : 'md:grid-cols-3'}`}>
+          {isAdmin && (
+            <div className="space-y-1.5">
+              <label className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] block">Team</label>
+              <select
+                value={teamFilter}
+                onChange={(e) => setTeamFilter(e.target.value)}
+                className="w-full bg-zinc-50 border-none rounded-lg text-sm font-bold py-2 px-3 focus:ring-1 focus:ring-primary cursor-pointer"
+              >
+                <option value="ALL">All teams</option>
+                {employeeTeams.map(([id, name]) => (
+                  <option key={id} value={id}>{name}</option>
+                ))}
+                {hasUnassignedEmployees && <option value="NONE">No team</option>}
+              </select>
+            </div>
+          )}
           {!isEmployee && (
             <div className="space-y-1.5">
               <label className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] block">Select Employee</label>
@@ -194,7 +312,7 @@ export default function Timesheets() {
                 className="w-full bg-zinc-50 border-none rounded-lg text-sm font-bold py-2 px-3 focus:ring-1 focus:ring-primary cursor-pointer"
               >
                 <option value="ALL">All</option>
-                {employees.map(emp => (
+                {visibleEmployees.map(emp => (
                   <option key={emp.id} value={emp.id}>{emp.user.fullName} ({emp.employeeCode})</option>
                 ))}
               </select>
@@ -280,13 +398,16 @@ export default function Timesheets() {
                     <th className="px-4 py-2 text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] text-center">Regular Hrs</th>
                     <th className="px-4 py-2 text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] text-center">Overtime Hrs</th>
                     <th className="px-4 py-2 text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em]">Notes</th>
+                    {canEdit && (
+                      <th className="px-4 py-2 text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] text-center">Action</th>
+                    )}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100">
                   {preview.logs.map((log) => (
                     <tr key={`${log.employeeName ?? ''}-${log.date}`} className="hover:bg-zinc-50/50 transition-colors duration-200">
                       <td className="px-4 py-2">
-                        <span className="text-xs font-medium text-zinc-600 whitespace-nowrap">{new Date(log.date).toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' })}</span>
+                        <span className="text-xs font-medium text-zinc-600 whitespace-nowrap">{formatDate(log.date)}</span>
                       </td>
                       <td className="px-4 py-2">
                         <span className="text-xs font-medium text-zinc-600 whitespace-nowrap">{log.employeeName ?? preview.employee.user.fullName}</span>
@@ -310,11 +431,21 @@ export default function Timesheets() {
                       <td className="px-4 py-2">
                         <p className="text-xs font-medium text-zinc-600 truncate max-w-xs">{log.notes || '—'}</p>
                       </td>
+                      {canEdit && (
+                        <td className="px-4 py-2 text-center">
+                          <button
+                            onClick={() => openEdit(log)}
+                            className="inline-flex items-center justify-center w-16 px-3 py-1 text-[10px] font-bold uppercase tracking-wider rounded bg-zinc-100 text-zinc-700 hover:bg-zinc-200 whitespace-nowrap transition-colors"
+                          >
+                            Edit
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   ))}
                   {preview.logs.length === 0 && (
                     <tr>
-                      <td colSpan={7} className="px-4 py-10 text-center text-zinc-400 text-sm font-medium italic">
+                      <td colSpan={canEdit ? 8 : 7} className="px-4 py-10 text-center text-zinc-400 text-sm font-medium italic">
                         No time records found for this period.
                       </td>
                     </tr>
@@ -323,18 +454,98 @@ export default function Timesheets() {
               </table>
             </div>
           </div>
-          
-          <div className="flex items-center justify-between px-2">
-            <p className="text-[10px] font-bold text-zinc-400 uppercase tracking-[0.2em]">
-              Draft Reference Preview Only
-            </p>
-          </div>
         </>
       ) : (
         <div className="bg-zinc-100/50 rounded-xl border-2 border-dashed border-zinc-200 h-64 flex items-center justify-center">
           <p className="text-zinc-400 font-medium italic">
             {isEmployee ? 'Select a date range to preview your timesheet data.' : 'Select a employee and date range to preview timesheet data.'}
           </p>
+        </div>
+      )}
+
+      {/* Edit clock in / out */}
+      {editingLog && (
+        <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+          <div className="bg-surface-container-lowest editorial-shadow-lg rounded-xl p-8 w-full max-w-md">
+            <div className="mb-6">
+              <span className="text-[10px] font-bold text-primary uppercase tracking-[0.2em] block mb-1">
+                Correct Time Log
+              </span>
+              <h2 className="text-2xl font-black text-on-surface tracking-tighter">
+                Edit Clock Times
+              </h2>
+              <p className="text-zinc-500 mt-2 text-sm truncate">
+                {editingLog.employeeName}
+              </p>
+            </div>
+
+            <div className="space-y-5">
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="text-[10px] font-bold text-zinc-400 uppercase tracking-[0.2em] block mb-2">
+                    Date
+                  </label>
+                  <div className="w-full px-4 py-3 bg-surface-container-low rounded-lg text-sm font-medium text-zinc-600">
+                    {formatDate(editingLog.date)}
+                  </div>
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold text-zinc-400 uppercase tracking-[0.2em] block mb-2">
+                    Employee
+                  </label>
+                  <div className="w-full px-4 py-3 bg-surface-container-low rounded-lg text-sm font-medium text-zinc-600 truncate">
+                    {editingLog.employeeName}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label className="text-[10px] font-bold text-zinc-400 uppercase tracking-[0.2em] block mb-2">
+                  Clock In
+                </label>
+                <input
+                  type="datetime-local"
+                  value={editingLog.clockIn}
+                  onChange={(e) => setEditingLog({ ...editingLog, clockIn: e.target.value })}
+                  className="w-full px-4 py-3 bg-surface-container-low border-none rounded-lg text-sm font-medium focus:ring-1 focus:ring-primary focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="text-[10px] font-bold text-zinc-400 uppercase tracking-[0.2em] block mb-2">
+                  Clock Out
+                </label>
+                <input
+                  type="datetime-local"
+                  value={editingLog.clockOut}
+                  onChange={(e) => setEditingLog({ ...editingLog, clockOut: e.target.value })}
+                  className="w-full px-4 py-3 bg-surface-container-low border-none rounded-lg text-sm font-medium focus:ring-1 focus:ring-primary focus:outline-none"
+                />
+              </div>
+
+              <p className="text-[10px] font-medium text-zinc-400 leading-relaxed">
+                Leave a field empty to clear that time. Every change is written to the audit log.
+              </p>
+            </div>
+
+            <div className="flex justify-end gap-3 pt-6">
+              <button
+                type="button"
+                onClick={() => setEditingLog(null)}
+                className="px-5 py-2.5 rounded-lg text-zinc-500 font-bold text-sm uppercase tracking-wider hover:bg-zinc-100 transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveTimeLog}
+                disabled={savingLog}
+                className="primary-gradient text-white px-6 py-2.5 rounded-lg font-bold text-sm uppercase tracking-wider shadow-lg shadow-primary/20 active:scale-95 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {savingLog ? 'Saving…' : 'Save'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

@@ -551,12 +551,21 @@ async function seed() {
 
     // Leave
     {
-      key: "leave.annual_allowance",
-      value: "15",
+      key: "leave.annual_vacation_allowance",
+      value: "5",
       category: "leave",
-      label: "Annual Leave Allowance",
+      label: "Annual Paid Vacation Leave",
       description:
-        "Default number of paid leave days per year for new employees",
+        "Default number of paid vacation leave days per year for new employees",
+      dataType: "number",
+    },
+    {
+      key: "leave.annual_sick_allowance",
+      value: "5",
+      category: "leave",
+      label: "Annual Paid Sick Leave",
+      description:
+        "Default number of paid sick leave days per year for new employees",
       dataType: "number",
     },
     {
@@ -679,6 +688,12 @@ async function seed() {
       create: setting,
     });
   }
+
+  // Retired settings replaced by leave.annual_vacation_allowance /
+  // leave.annual_sick_allowance.
+  await (prisma as any).appSettings.deleteMany({
+    where: { key: { in: ["leave.annual_allowance"] } },
+  });
 
   // Create a team leader user
   console.log("Creating team leader user...");

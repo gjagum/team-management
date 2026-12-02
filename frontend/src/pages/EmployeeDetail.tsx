@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import api from '../services/api';
+import { formatDate } from '../utils/helpers';
 import { Employee, EmployeeDocument, OnboardingTask, OnboardingResponse } from '../types';
 
 const DOCUMENT_TYPE_LABELS: Record<string, string> = {
@@ -270,7 +271,7 @@ export default function EmployeeDetail() {
               <div>
                 <dt className="text-[10px] font-bold text-zinc-400 uppercase tracking-[0.2em] mb-1">Hire Date</dt>
                 <dd className="text-sm font-medium text-zinc-600">
-                  {new Date(employee.hireDate).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}
+                  {formatDate(employee.hireDate)}
                 </dd>
               </div>
               <div>
@@ -382,7 +383,7 @@ export default function EmployeeDetail() {
                         </td>
                         <td className="px-8 py-4">
                           <span className="text-xs text-zinc-500 font-medium">
-                            {new Date(doc.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+                            {formatDate(doc.createdAt)}
                           </span>
                         </td>
                         <td className="px-8 py-4 text-right">
@@ -497,7 +498,7 @@ export default function EmployeeDetail() {
                       <div className="flex items-center gap-2">
                         {task.completedAt && (
                           <span className="text-[10px] text-zinc-400 font-medium">
-                            {new Date(task.completedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
+                            {formatDate(task.completedAt)}
                           </span>
                         )}
                         <button

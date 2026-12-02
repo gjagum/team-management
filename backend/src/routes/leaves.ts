@@ -5,6 +5,12 @@ import {
   auditLog,
 } from "../middleware/auth.ts";
 import { prisma } from "../db.ts";
+import {
+  PAID_LEAVE_TYPES,
+  type PaidLeaveType,
+  computePaidAllocation,
+  configuredAllowance,
+} from "../services/leaveAllocation.ts";
 
 const leavesRouter = new Hono();
 
@@ -47,28 +53,11 @@ function computeAccruedLeaves(hireDate: Date, annualAllowance: number): number {
   return Math.round(accrued * 100) / 100;
 }
 
-// Leave categories the platform tracks with a paid allocation.
-const PAID_LEAVE_TYPES = ["VACATION", "SICK"] as const;
-type PaidLeaveType = (typeof PAID_LEAVE_TYPES)[number];
-
 const LEAVE_TYPE_LABELS: Record<string, string> = {
   VACATION: "Paid Vacation Leave",
   SICK: "Paid Sick Leave",
   UNPAID: "Unpaid Leave",
 };
-
-// Both paid categories default to 5 days per year.
-function defaultAllowance(_type: PaidLeaveType): number {
-  return 5;
-}
-
-function normalizeLeaveType(value: unknown): string {
-  const raw = String(value ?? "").toUpperCase().replace(/\s+/g, "_");
-  if (["VACATION", "ANNUAL", "PAID_VACATION_LEAVE", "PAID_VACATION"].includes(raw)) return "VACATION";
-  if (["SICK", "PAID_SICK_LEAVE", "PAID_SICK"].includes(raw)) return "SICK";
-  if (["UNPAID", "UNPAID_LEAVE", "WITHOUT_PAY"].includes(raw)) return "UNPAID";
-  return raw || "VACATION";
-}
 
 async function ensureBalance(employeeId: number, year: number, leaveType: PaidLeaveType) {
   const existing = await prisma.leaveBalance.findUnique({
@@ -80,10 +69,18 @@ async function ensureBalance(employeeId: number, year: number, leaveType: PaidLe
       employeeId,
       year,
       leaveType,
-      totalLeaves: defaultAllowance(leaveType),
+      totalLeaves: await configuredAllowance(leaveType),
       usedLeaves: 0,
     },
   });
+}
+
+function normalizeLeaveType(value: unknown): string {
+  const raw = String(value ?? "").toUpperCase().replace(/\s+/g, "_");
+  if (["VACATION", "ANNUAL", "PAID_VACATION_LEAVE", "PAID_VACATION"].includes(raw)) return "VACATION";
+  if (["SICK", "PAID_SICK_LEAVE", "PAID_SICK"].includes(raw)) return "SICK";
+  if (["UNPAID", "UNPAID_LEAVE", "WITHOUT_PAY"].includes(raw)) return "UNPAID";
+  return raw || "VACATION";
 }
 
 leavesRouter.get("/", requirePermission("leaves.read"), async (c) => {
@@ -163,21 +160,32 @@ leavesRouter.get("/balance", requirePermission("leaves.read"), async (c) => {
   const vacation = await ensureBalance(employee.id, year, "VACATION");
   const sick = await ensureBalance(employee.id, year, "SICK");
 
-  const toSummary = (row: any) => ({
+  const vacationTotal = computePaidAllocation(
+    employee.hireDate,
+    year,
+    await configuredAllowance("VACATION"),
+  );
+  const sickTotal = computePaidAllocation(
+    employee.hireDate,
+    year,
+    await configuredAllowance("SICK"),
+  );
+
+  const toSummary = (row: any, total: number) => ({
     id: row.id,
     leaveType: row.leaveType,
     year: row.year,
-    totalLeaves: Number(row.totalLeaves),
+    totalLeaves: total,
     usedLeaves: Number(row.usedLeaves),
-    availableLeaves: Number(row.totalLeaves) - Number(row.usedLeaves),
+    availableLeaves: Math.max(0, total - Number(row.usedLeaves)),
   });
 
   return c.json({
     // Legacy shape (used by the dashboard cards) reflects the vacation allocation.
-    ...toSummary(vacation),
+    ...toSummary(vacation, vacationTotal),
     types: {
-      VACATION: toSummary(vacation),
-      SICK: toSummary(sick),
+      VACATION: toSummary(vacation, vacationTotal),
+      SICK: toSummary(sick, sickTotal),
     },
   });
 });
@@ -210,14 +218,21 @@ leavesRouter.get("/overview", requirePermission("leaves.read"), async (c) => {
     orderBy: { employeeCode: "asc" },
   });
 
+  const [vacationAllowance, sickAllowance] = await Promise.all([
+    configuredAllowance("VACATION"),
+    configuredAllowance("SICK"),
+  ]);
+
   const rows = await Promise.all(
     employees.map(async (employee) => {
       const vacation = await ensureBalance(employee.id, year, "VACATION");
       const sick = await ensureBalance(employee.id, year, "SICK");
-      const summary = (row: any) => ({
-        totalLeaves: Number(row.totalLeaves),
+      const vacationTotal = computePaidAllocation(employee.hireDate, year, vacationAllowance);
+      const sickTotal = computePaidAllocation(employee.hireDate, year, sickAllowance);
+      const summary = (row: any, total: number) => ({
+        totalLeaves: total,
         usedLeaves: Number(row.usedLeaves),
-        availableLeaves: Number(row.totalLeaves) - Number(row.usedLeaves),
+        availableLeaves: Math.max(0, total - Number(row.usedLeaves)),
       });
       return {
         employeeId: employee.id,
@@ -225,9 +240,10 @@ leavesRouter.get("/overview", requirePermission("leaves.read"), async (c) => {
         name: employee.user.fullName,
         email: employee.user.email,
         team: employee.team?.name ?? null,
+        hireDate: employee.hireDate,
         year,
-        vacation: summary(vacation),
-        sick: summary(sick),
+        vacation: summary(vacation, vacationTotal),
+        sick: summary(sick, sickTotal),
       };
     }),
   );
@@ -307,7 +323,12 @@ leavesRouter.post("/", requirePermission("leaves.create"), async (c) => {
   let unpaidDays = days;
   if (isPaidType) {
     const balance = await ensureBalance(employee.id, currentYear, leaveType as PaidLeaveType);
-    const available = Number(balance.totalLeaves) - Number(balance.usedLeaves);
+    const allowance = computePaidAllocation(
+      employee.hireDate,
+      currentYear,
+      await configuredAllowance(leaveType as PaidLeaveType),
+    );
+    const available = Math.max(0, allowance - Number(balance.usedLeaves));
     paidDays = Math.max(0, Math.min(days, available));
     unpaidDays = days - paidDays;
   }

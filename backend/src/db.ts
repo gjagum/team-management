@@ -26,7 +26,20 @@ function currentClient(): PrismaClient {
     // Use the pg driver adapter (the same stack as worker.ts) instead of Prisma's
     // native engine. `pg` does Happy-Eyeballs address selection, so it still
     // connects over IPv4 on hosts whose IPv6 route to the database is broken.
-    const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+    //
+    // The database sits behind a pooler that drops idle sockets; keep-alive plus
+    // an error handler stop a stale socket from taking the server down.
+    const pool = new Pool({
+      connectionString: process.env.DATABASE_URL,
+      max: 10,
+      idleTimeoutMillis: 30_000,
+      connectionTimeoutMillis: 15_000,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 10_000,
+    });
+    pool.on('error', (error) => {
+      console.error('[db] idle client error:', error.message);
+    });
     defaultClient = new PrismaClient({ adapter: new PrismaPg(pool) });
   }
   return defaultClient;

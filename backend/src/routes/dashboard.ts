@@ -1,6 +1,12 @@
 import { Hono } from 'hono';
 import { authMiddleware, requireRole } from '../middleware/auth.ts';
 import { prisma } from '../db.ts';
+import {
+  PAID_LEAVE_TYPES,
+  computePaidAllocation,
+  configuredAllowance,
+  roundDays,
+} from '../services/leaveAllocation.ts';
 
 const dashboardRouter = new Hono();
 dashboardRouter.use('/*', authMiddleware);
@@ -52,8 +58,17 @@ dashboardRouter.get('/stats', requireRole('ADMIN', 'MANAGER'), async (c) => {
   const startOfMonth = new Date(year, now.getMonth(), 1);
   const startOfNextMonth = new Date(year, now.getMonth() + 1, 1);
 
-  const [activeEmployees, onLeaveRows, pendingLeaves, pendingOvertime, balances, monthOvertime] =
-    await Promise.all([
+  const [
+    activeEmployees,
+    onLeaveRows,
+    pendingLeaves,
+    pendingOvertime,
+    balanceEmployees,
+    usedBalances,
+    vacationAllowance,
+    sickAllowance,
+    monthOvertime,
+  ] = await Promise.all([
       prisma.employee.count({ where: { user: { isActive: true } } }),
       prisma.leaveRequest.findMany({
         where: { status: 'APPROVED', startDate: { lte: endOfDay }, endDate: { gte: startOfDay } },
@@ -61,7 +76,13 @@ dashboardRouter.get('/stats', requireRole('ADMIN', 'MANAGER'), async (c) => {
       }),
       prisma.leaveRequest.count({ where: { status: 'PENDING' } }),
       prisma.overtimeRecord.count({ where: { status: 'PENDING' } }),
-      prisma.leaveBalance.findMany({ where: { year }, select: { totalLeaves: true, usedLeaves: true } }),
+      prisma.employee.findMany({ select: { id: true, hireDate: true } }),
+      prisma.leaveBalance.findMany({
+        where: { year, leaveType: { in: [...PAID_LEAVE_TYPES] } },
+        select: { usedLeaves: true },
+      }),
+      configuredAllowance('VACATION'),
+      configuredAllowance('SICK'),
       prisma.overtimeRecord.findMany({
         where: { status: 'APPROVED', date: { gte: startOfMonth, lt: startOfNextMonth } },
         select: { hours: true },
@@ -70,8 +91,16 @@ dashboardRouter.get('/stats', requireRole('ADMIN', 'MANAGER'), async (c) => {
 
   const onLeaveToday = new Set(onLeaveRows.map((r) => r.employeeId)).size;
 
-  const used = balances.reduce((sum, b) => sum + Number(b.usedLeaves), 0);
-  const total = balances.reduce((sum, b) => sum + Number(b.totalLeaves), 0);
+  const used = usedBalances.reduce((sum, b) => sum + Number(b.usedLeaves), 0);
+  const total = roundDays(
+    balanceEmployees.reduce(
+      (sum, employee) =>
+        sum +
+        computePaidAllocation(employee.hireDate, year, vacationAllowance, now) +
+        computePaidAllocation(employee.hireDate, year, sickAllowance, now),
+      0,
+    ),
+  );
   const overtimeHours = monthOvertime.reduce((sum, r) => sum + Number(r.hours), 0);
 
   return c.json({

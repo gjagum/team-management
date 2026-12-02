@@ -17,11 +17,13 @@ export default function Users() {
   const [showActivateModal, setShowActivateModal] = useState(false);
   const [activatingUser, setActivatingUser] = useState<UserType | null>(null);
   const [editingUser, setEditingUser] = useState<UserType | null>(null);
+  const [passwordDirty, setPasswordDirty] = useState(false);
   const [teamFilter, setTeamFilter] = useState<string>('ALL');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const [importing, setImporting] = useState(false);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const passwordInputRef = React.useRef<HTMLInputElement | null>(null);
   const [formData, setFormData] = useState({
     email: '',
     password: '',
@@ -128,6 +130,7 @@ export default function Users() {
       }
       setShowModal(false);
       setEditingUser(null);
+      setPasswordDirty(false);
       setFormData(emptyForm);
       fetchUsers();
     } catch (error: any) {
@@ -151,6 +154,7 @@ export default function Users() {
 
   const handleEdit = (user: UserType) => {
     setEditingUser(user);
+    setPasswordDirty(false);
     setFormData({
       email: user.email,
       password: '',
@@ -453,6 +457,7 @@ export default function Users() {
           <button
             onClick={() => {
               setEditingUser(null);
+              setPasswordDirty(false);
               setFormData(emptyForm);
               setShowModal(true);
             }}
@@ -557,7 +562,7 @@ export default function Users() {
               ))}
               {visibleUsers.length === 0 && (
                 <tr>
-                  <td colSpan={11} className="px-6 py-12 text-center text-zinc-400 font-medium">
+                  <td colSpan={12} className="px-6 py-12 text-center text-zinc-400 font-medium">
                     No people in this team.
                   </td>
                 </tr>
@@ -573,11 +578,8 @@ export default function Users() {
         <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center p-4 z-50">
           <div className="bg-surface-container-lowest editorial-shadow-lg rounded-xl p-8 w-full max-w-lg max-h-[90vh] overflow-y-auto">
             <div className="mb-6">
-              <span className="text-[10px] font-bold text-primary uppercase tracking-[0.2em] block mb-1">
-                {editingUser ? 'Update Profile' : 'New Person'}
-              </span>
               <h2 className="text-2xl font-black text-on-surface tracking-tighter">
-                {editingUser ? 'Edit Person' : 'Add Person'}
+                {editingUser ? 'Edit Employee Details' : 'Add Person'}
               </h2>
             </div>
             <form onSubmit={handleSubmit} className="space-y-5">
@@ -623,7 +625,7 @@ export default function Users() {
                 </div>
                 <div>
                   <label className="text-[10px] font-bold text-zinc-400 uppercase tracking-[0.2em] block mb-2">
-                    Access Level
+                    Role
                   </label>
                   <select
                     value={formData.role}
@@ -738,16 +740,48 @@ export default function Users() {
               </div>
 
               <div>
-                <label className="text-[10px] font-bold text-zinc-400 uppercase tracking-[0.2em] block mb-2">
-                  {editingUser ? 'New Password (optional)' : 'Password'}
-                </label>
+                <div className="flex items-center justify-between mb-2">
+                  <label className="text-[10px] font-bold text-zinc-400 uppercase tracking-[0.2em]">
+                    Password
+                  </label>
+                  {editingUser && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPasswordDirty(true);
+                        setFormData((current) => ({ ...current, password: '' }));
+                        passwordInputRef.current?.focus();
+                      }}
+                      className="text-[10px] font-bold text-primary uppercase tracking-[0.15em] hover:text-violet-800 transition-colors"
+                    >
+                      Reset password
+                    </button>
+                  )}
+                </div>
                 <input
+                  ref={passwordInputRef}
                   type="password"
                   required={!editingUser}
-                  value={formData.password}
-                  onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+                  autoComplete="new-password"
+                  value={editingUser && !passwordDirty ? '••••••••' : formData.password}
+                  onFocus={() => {
+                    if (editingUser && !passwordDirty) setPasswordDirty(true);
+                  }}
+                  onChange={(e) => {
+                    setPasswordDirty(true);
+                    setFormData({ ...formData, password: e.target.value });
+                  }}
+                  onBlur={() => {
+                    if (editingUser && !formData.password) setPasswordDirty(false);
+                  }}
                   className="w-full px-4 py-3 bg-surface-container-low border-none rounded-lg text-sm font-medium focus:ring-1 focus:ring-primary focus:outline-none"
                 />
+                {editingUser && (
+                  <p className="text-[10px] font-medium text-zinc-400 mt-1.5">
+                    Leave blank to keep the current password. A new password must be changed at the
+                    next sign-in.
+                  </p>
+                )}
               </div>
 
               <label className="flex items-center gap-3 cursor-pointer">
@@ -783,6 +817,7 @@ export default function Users() {
                   onClick={() => {
                     setShowModal(false);
                     setEditingUser(null);
+                    setPasswordDirty(false);
                   }}
                   className="px-5 py-2.5 rounded-lg text-zinc-500 font-bold text-sm uppercase tracking-wider hover:bg-zinc-100 transition-colors"
                 >
