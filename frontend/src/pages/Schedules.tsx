@@ -1,7 +1,8 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import api from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
 import { useNotification } from '../contexts/NotificationContext';
+import { useSettings } from '../contexts/SettingsContext';
 
 interface Schedule {
   id: number;
@@ -12,585 +13,948 @@ interface Schedule {
   endTime: string;
   breakMinutes: number;
   notes: string | null;
-  employee?: {
-    id: number;
-    user: { id: number; fullName: string; email?: string };
-  };
-}
-
-interface DefaultScheduleDay {
-  dayOfWeek: number;
-  shiftType: string;
-  startTime: string;
-  endTime: string;
-  breakMinutes: number;
-  isOff: boolean;
 }
 
 interface Employee {
   id: number;
   userId: number;
   employeeCode: string;
-  department?: string;
   user: { id: number; fullName: string };
+  team?: { id: number; name: string } | null;
 }
 
-const SHIFT_PRESETS: Record<string, { start: string; end: string; label: string; color: string; badge: string }> = {
-  MORNING: { start: '06:00', end: '14:00', label: 'Morning', color: 'bg-amber-100 text-amber-800 border-amber-200', badge: 'bg-amber-500' },
-  AFTERNOON: { start: '14:00', end: '22:00', label: 'Afternoon', color: 'bg-blue-100 text-blue-800 border-blue-200', badge: 'bg-blue-500' },
-  NIGHT: { start: '22:00', end: '06:00', label: 'Night', color: 'bg-indigo-100 text-indigo-800 border-indigo-200', badge: 'bg-indigo-500' },
-  CUSTOM: { start: '09:00', end: '17:00', label: 'Custom', color: 'bg-gray-100 text-gray-800 border-gray-200', badge: 'bg-gray-500' },
+const SHIFT_PRESETS: Record<string, { start: string; end: string; label: string }> = {
+  MORNING: { start: '06:00', end: '14:00', label: 'Morning' },
+  AFTERNOON: { start: '14:00', end: '22:00', label: 'Afternoon' },
+  NIGHT: { start: '22:00', end: '06:00', label: 'Night' },
+  CUSTOM: { start: '09:00', end: '17:00', label: 'Custom' },
 };
 
+const SHIFT_OPTIONS = ['MORNING', 'AFTERNOON', 'NIGHT', 'CUSTOM'] as const;
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const DAY_NAMES_FULL = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
-function formatDateKey(d: Date): string {
-  return d.toISOString().split('T')[0];
+// Monday-first order used by the custom work-week / days-off ranges.
+const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0];
+const WEEK_LABELS: Record<number, string> = {
+  1: 'Mon',
+  2: 'Tue',
+  3: 'Wed',
+  4: 'Thu',
+  5: 'Fri',
+  6: 'Sat',
+  0: 'Sun',
+};
+
+/** Inclusive range in Monday-first week order, wrapping at Sunday. */
+function daysInRange(from: number, to: number): number[] {
+  const start = WEEK_ORDER.indexOf(from);
+  const end = WEEK_ORDER.indexOf(to);
+  if (start === -1 || end === -1) return [];
+  const days: number[] = [];
+  for (let i = start, guard = 0; guard < 7; i = (i + 1) % 7, guard++) {
+    days.push(WEEK_ORDER[i]);
+    if (i === end) break;
+  }
+  return days;
 }
 
-function getMonthDates(year: number, month: number): Date[] {
+// Colour language for shifts: Morning orange, Afternoon yellow, Night green, Custom blue.
+const SHIFT_STYLES: Record<string, string> = {
+  MORNING: 'bg-orange-50 border-orange-200 text-orange-700',
+  AFTERNOON: 'bg-yellow-50 border-yellow-200 text-yellow-700',
+  NIGHT: 'bg-green-50 border-green-200 text-green-700',
+  CUSTOM: 'bg-blue-50 border-blue-200 text-blue-700',
+};
+
+const th = 'px-3 py-2 text-left text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] whitespace-nowrap';
+const td = 'px-3 py-1 text-xs text-zinc-600 align-middle';
+
+const pad = (n: number) => String(n).padStart(2, '0');
+
+/** Local calendar date as YYYY-MM-DD (not UTC). */
+function formatDateKey(d: Date): string {
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function datesBetween(startKey: string, endKey: string): Date[] {
+  if (!startKey || !endKey) return [];
+  const start = new Date(`${startKey}T00:00:00`);
+  const end = new Date(`${endKey}T00:00:00`);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) return [];
   const dates: Date[] = [];
-  const start = new Date(year, month, 1);
-  const end = new Date(year, month + 1, 0);
   for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
     dates.push(new Date(d));
   }
   return dates;
 }
 
-function getWeekDates(baseDate: Date): Date[] {
-  const start = new Date(baseDate);
-  start.setDate(start.getDate() - start.getDay() + 1);
-  return Array.from({ length: 7 }, (_, i) => {
-    const d = new Date(start);
-    d.setDate(start.getDate() + i);
-    return d;
-  });
+function parseHeaderDate(value: string): string | null {
+  const v = value.trim();
+  const us = v.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (us) return `${us[3]}-${pad(Number(us[1]))}-${pad(Number(us[2]))}`;
+  const iso = v.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return iso ? v : null;
+}
+
+function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let quoted = false;
+  const src = text.replace(/^\uFEFF/, '');
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (quoted) {
+      if (ch === '"' && src[i + 1] === '"') {
+        field += '"';
+        i++;
+      } else if (ch === '"') {
+        quoted = false;
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      quoted = true;
+    } else if (ch === ',') {
+      row.push(field);
+      field = '';
+    } else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && src[i + 1] === '\n') i++;
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = '';
+    } else {
+      field += ch;
+    }
+  }
+  if (field.length > 0 || row.length > 0) {
+    row.push(field);
+    rows.push(row);
+  }
+  return rows.filter((r) => r.some((cell) => cell.trim() !== ''));
 }
 
 export default function Schedules() {
   const { user } = useAuth();
   const { showNotification } = useNotification();
-  const [schedules, setSchedules] = useState<Schedule[]>([]);
+  const { settings: appSettings } = useSettings();
+
+  const now = new Date();
   const [employees, setEmployees] = useState<Employee[]>([]);
+  const [schedules, setSchedules] = useState<Schedule[]>([]);
   const [loading, setLoading] = useState(true);
-  const [viewMode, setViewMode] = useState<'week' | 'month'>('week');
-  const [currentDate, setCurrentDate] = useState(new Date());
 
-  // Modals
-  const [showAddModal, setShowAddModal] = useState(false);
-  const [showDefaultsModal, setShowDefaultsModal] = useState(false);
-  const [selectedCell, setSelectedCell] = useState<{ employeeId: number; date: string } | null>(null);
-  const [selectedEmployeeId, setSelectedEmployeeId] = useState<number | null>(null);
-
-  // Form state
-  const [formData, setFormData] = useState({
-    shiftType: 'MORNING' as string,
-    startTime: '06:00',
-    endTime: '14:00',
-    breakMinutes: 60,
-    notes: '',
-  });
-
-  // Default schedule form
-  const [defaultDays, setDefaultDays] = useState<DefaultScheduleDay[]>(
-    Array.from({ length: 7 }, (_, i) => ({
-      dayOfWeek: i,
-      shiftType: 'MORNING',
-      startTime: '06:00',
-      endTime: '14:00',
-      breakMinutes: 60,
-      isOff: i === 0 || i === 6, // Weekends off by default
-    }))
+  // Filters
+  const [teamFilter, setTeamFilter] = useState('ALL');
+  const [nameFilter, setNameFilter] = useState('');
+  const [startDate, setStartDate] = useState(() =>
+    formatDateKey(new Date(now.getFullYear(), now.getMonth(), 1)),
+  );
+  const [endDate, setEndDate] = useState(() =>
+    formatDateKey(new Date(now.getFullYear(), now.getMonth() + 1, 0)),
   );
 
-  const isAdmin = user?.role === 'ADMIN' || user?.role === 'MANAGER';
+  // Bulk autofill for the filtered employees/date range
+  const [autofillType, setAutofillType] = useState('');
+  const [autofillStart, setAutofillStart] = useState('09:00');
+  const [autofillEnd, setAutofillEnd] = useState('17:00');
+  const [applying, setApplying] = useState(false);
+  const [workFrom, setWorkFrom] = useState(1);
+  const [workTo, setWorkTo] = useState(5);
+  const [offFrom, setOffFrom] = useState(6);
+  const [offTo, setOffTo] = useState(0);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [importing, setImporting] = useState(false);
 
-  const currentYear = currentDate.getFullYear();
-  const currentMonth = currentDate.getMonth();
-  const monthDates = getMonthDates(currentYear, currentMonth);
-  const weekDates = getWeekDates(currentDate);
+  // Custom shift modal
+  const [customCell, setCustomCell] = useState<{
+    employeeId: number;
+    date: string;
+    schedule?: Schedule;
+  } | null>(null);
+  const [customForm, setCustomForm] = useState({ startTime: '09:00', endTime: '17:00', notes: '' });
+  const [saving, setSaving] = useState(false);
 
-  const fetchData = useCallback(async () => {
+  const isAdmin = user?.role === 'ADMIN';
+  const todayKey = formatDateKey(new Date());
+
+  const loadEmployees = useCallback(async () => {
+    try {
+      if (isAdmin) {
+        const res = await api.get<Employee[]>('/employees');
+        setEmployees(res.data);
+      } else {
+        const res = await api.get<Employee>('/employees/me').catch(() => null);
+        setEmployees(res ? [res.data] : []);
+      }
+    } catch (error) {
+      console.error('Failed to fetch employees:', error);
+    }
+  }, [isAdmin]);
+
+  const loadSchedules = useCallback(async () => {
     setLoading(true);
     try {
-      let startDate: string, endDate: string;
-      if (viewMode === 'month') {
-        startDate = formatDateKey(new Date(currentYear, currentMonth, 1));
-        endDate = formatDateKey(new Date(currentYear, currentMonth + 1, 0));
-      } else {
-        startDate = formatDateKey(weekDates[0]);
-        endDate = formatDateKey(weekDates[6]);
-      }
-
-      const [scheduleRes, empRes] = await Promise.all([
-        api.get<Schedule[]>(`/schedules?startDate=${startDate}&endDate=${endDate}`),
-        isAdmin 
-          ? api.get<Employee[]>('/employees') 
-          : api.get<Employee>(`/employees/me`).then(res => ({ data: [res.data] as Employee[] })).catch(() => ({ data: [] as Employee[] })),
-      ]);
-
-      setSchedules(scheduleRes.data);
-      setEmployees(empRes.data);
+      const res = await api.get<Schedule[]>(
+        `/schedules?startDate=${startDate}&endDate=${endDate}`,
+      );
+      setSchedules(res.data);
     } catch (error) {
-      console.error('Failed to fetch schedule data:', error);
+      console.error('Failed to fetch schedules:', error);
       showNotification('Failed to load schedule data', 'error');
     } finally {
       setLoading(false);
     }
-  }, [currentDate, viewMode, isAdmin, currentYear, currentMonth]);
+  }, [startDate, endDate, showNotification]);
 
   useEffect(() => {
-    fetchData();
-  }, [fetchData]);
+    loadEmployees();
+  }, [loadEmployees]);
 
-  // Navigation
-  const navigate = (direction: number) => {
-    const next = new Date(currentDate);
-    if (viewMode === 'month') {
-      next.setMonth(next.getMonth() + direction);
-    } else {
-      next.setDate(next.getDate() + direction * 7);
+  useEffect(() => {
+    loadSchedules();
+  }, [loadSchedules]);
+
+  const dates = useMemo(() => datesBetween(startDate, endDate), [startDate, endDate]);
+
+  // Defaults for the custom ranges come from Settings → Schedule & Shifts.
+  const workDaysValue = appSettings.find((s) => s.key === 'schedule.work_days')?.value ?? '1,2,3,4,5';
+  const daysOffValue = appSettings.find((s) => s.key === 'schedule.days_off')?.value ?? '0,6';
+
+  useEffect(() => {
+    const parse = (value: string) =>
+      new Set(
+        value
+          .split(',')
+          .map((part) => Number(part.trim()))
+          .filter((day) => Number.isInteger(day) && day >= 0 && day <= 6),
+      );
+    const work = WEEK_ORDER.filter((day) => parse(workDaysValue).has(day));
+    if (work.length) {
+      setWorkFrom(work[0]);
+      setWorkTo(work[work.length - 1]);
     }
-    setCurrentDate(next);
-  };
+    const off = WEEK_ORDER.filter((day) => parse(daysOffValue).has(day));
+    if (off.length) {
+      setOffFrom(off[0]);
+      setOffTo(off[off.length - 1]);
+    }
+  }, [workDaysValue, daysOffValue]);
 
-  // Add shift
-  const openAddModal = (employeeId: number, date: string) => {
-    setSelectedCell({ employeeId, date });
-    setFormData({ shiftType: 'MORNING', startTime: '06:00', endTime: '14:00', breakMinutes: 60, notes: '' });
-    setShowAddModal(true);
-  };
+  const customWorkDays = useMemo(() => daysInRange(workFrom, workTo), [workFrom, workTo]);
+  const customDaysOff = useMemo(() => daysInRange(offFrom, offTo), [offFrom, offTo]);
+  const offSet = useMemo(() => new Set(customDaysOff), [customDaysOff]);
 
-  const handleShiftTypeChange = (type: string) => {
+  const workingDates = useMemo(
+    () =>
+      dates.filter(
+        (date) => customWorkDays.includes(date.getDay()) && !offSet.has(date.getDay()),
+      ),
+    [dates, customWorkDays, offSet],
+  );
+
+  const teamOptions = useMemo(() => {
+    const map = new Map<number, string>();
+    employees.forEach((employee) => {
+      if (employee.team) map.set(employee.team.id, employee.team.name);
+    });
+    return [...map.entries()].sort((a, b) => a[1].localeCompare(b[1]));
+  }, [employees]);
+
+  const hasUnassigned = useMemo(() => employees.some((e) => !e.team), [employees]);
+
+  const visibleEmployees = useMemo(() => {
+    const term = nameFilter.trim().toLowerCase();
+    return employees.filter((employee) => {
+      if (teamFilter === 'NONE') {
+        if (employee.team) return false;
+      } else if (teamFilter !== 'ALL') {
+        if (employee.team?.id !== Number(teamFilter)) return false;
+      }
+      if (term && !employee.user.fullName.toLowerCase().includes(term)) return false;
+      return true;
+    });
+  }, [employees, teamFilter, nameFilter]);
+
+  const getScheduleForCell = (employeeId: number, date: string) =>
+    schedules.find((s) => s.employeeId === employeeId && s.date.startsWith(date));
+
+  const savePreset = async (
+    employeeId: number,
+    date: string,
+    schedule: Schedule | undefined,
+    type: 'MORNING' | 'AFTERNOON' | 'NIGHT',
+  ) => {
     const preset = SHIFT_PRESETS[type];
-    setFormData({ ...formData, shiftType: type, startTime: preset.start, endTime: preset.end });
-  };
-
-  const handleAddSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedCell) return;
     try {
-      await api.post('/schedules', { employeeId: selectedCell.employeeId, date: selectedCell.date, ...formData });
-      setShowAddModal(false);
-      fetchData();
-    } catch (error: any) {
-      showNotification(error.response?.data?.error || 'Failed to create schedule', 'error');
-    }
-  };
-
-  const handleDelete = async (id: number) => {
-    if (!confirm('Delete this schedule entry?')) return;
-    try {
-      await api.delete(`/schedules/${id}`);
-      fetchData();
-    } catch (error: any) {
-      showNotification(error.response?.data?.error || 'Failed to delete schedule', 'error');
-    }
-  };
-
-  // Default schedule
-  const openDefaultsModal = async (employeeId: number) => {
-    setSelectedEmployeeId(employeeId);
-    try {
-      const res = await api.get(`/schedules/defaults/${employeeId}`);
-      if (res.data.length > 0) {
-        const existing = res.data;
-        const merged = Array.from({ length: 7 }, (_, i) => {
-          const found = existing.find((d: DefaultScheduleDay) => d.dayOfWeek === i);
-          return found || { dayOfWeek: i, shiftType: 'MORNING', startTime: '06:00', endTime: '14:00', breakMinutes: 60, isOff: i === 0 || i === 6 };
+      if (schedule) {
+        await api.put(`/schedules/${schedule.id}`, {
+          shiftType: type,
+          startTime: preset.start,
+          endTime: preset.end,
+          breakMinutes: schedule.breakMinutes ?? 60,
+          notes: schedule.notes ?? '',
         });
-        setDefaultDays(merged);
       } else {
-        setDefaultDays(Array.from({ length: 7 }, (_, i) => ({
-          dayOfWeek: i, shiftType: 'MORNING', startTime: '06:00', endTime: '14:00', breakMinutes: 60, isOff: i === 0 || i === 6,
-        })));
+        await api.post('/schedules', {
+          employeeId,
+          date,
+          shiftType: type,
+          startTime: preset.start,
+          endTime: preset.end,
+          breakMinutes: 60,
+          notes: '',
+        });
       }
-    } catch {
-      console.error('Failed to load defaults');
+      await loadSchedules();
+    } catch (error: any) {
+      showNotification(error.response?.data?.error || 'Failed to save shift', 'error');
     }
-    setShowDefaultsModal(true);
   };
 
-  const updateDefaultDay = (dayOfWeek: number, field: string, value: any) => {
-    setDefaultDays(prev => prev.map(d => {
-      if (d.dayOfWeek !== dayOfWeek) return d;
-      if (field === 'shiftType') {
-        const preset = SHIFT_PRESETS[value];
-        return { ...d, shiftType: value, startTime: preset.start, endTime: preset.end };
-      }
-      return { ...d, [field]: value };
-    }));
-  };
-
-  const handleSaveDefaults = async (applyToMonth = false) => {
-    if (!selectedEmployeeId) return;
+  const clearShift = async (schedule: Schedule) => {
     try {
-      await api.put(`/schedules/defaults/${selectedEmployeeId}`, { days: defaultDays });
+      await api.delete(`/schedules/${schedule.id}`);
+      await loadSchedules();
+    } catch (error: any) {
+      showNotification(error.response?.data?.error || 'Failed to clear shift', 'error');
+    }
+  };
 
-      if (applyToMonth) {
-        const monthName = new Date(currentYear, currentMonth).toLocaleString('en-US', { month: 'long', year: 'numeric' });
-        const empName = employees.find(e => e.id === selectedEmployeeId)?.user.fullName || 'this employee';
-        if (confirm(`Update all ${monthName} schedules for ${empName} to match these new defaults?\n\nThis will overwrite existing entries and remove schedules for days marked as Off.`)) {
-          await api.post('/schedules/auto-populate', {
-            employeeId: selectedEmployeeId,
-            year: currentYear,
-            month: currentMonth + 1,
-            overwrite: true,
-          });
+  const handleCellChange = (
+    employeeId: number,
+    date: string,
+    schedule: Schedule | undefined,
+    value: string,
+  ) => {
+    if (!value) {
+      if (schedule) clearShift(schedule);
+      return;
+    }
+    if (value === 'CUSTOM') {
+      setCustomCell({ employeeId, date, schedule });
+      setCustomForm({
+        startTime: schedule?.startTime || SHIFT_PRESETS.CUSTOM.start,
+        endTime: schedule?.endTime || SHIFT_PRESETS.CUSTOM.end,
+        notes: schedule?.notes || '',
+      });
+      return;
+    }
+    savePreset(employeeId, date, schedule, value as 'MORNING' | 'AFTERNOON' | 'NIGHT');
+  };
+
+  const handleCustomSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!customCell) return;
+    setSaving(true);
+    try {
+      const payload = {
+        shiftType: 'CUSTOM',
+        startTime: customForm.startTime,
+        endTime: customForm.endTime,
+        breakMinutes: customCell.schedule?.breakMinutes ?? 60,
+        notes: customForm.notes,
+      };
+      if (customCell.schedule) {
+        await api.put(`/schedules/${customCell.schedule.id}`, payload);
+      } else {
+        await api.post('/schedules', {
+          employeeId: customCell.employeeId,
+          date: customCell.date,
+          ...payload,
+        });
+      }
+      setCustomCell(null);
+      await loadSchedules();
+    } catch (error: any) {
+      showNotification(error.response?.data?.error || 'Failed to save custom shift', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleAutofill = async () => {    if (!isAdmin || !autofillType) return;
+    if (visibleEmployees.length === 0 || workingDates.length === 0) return;
+
+    const preset = SHIFT_PRESETS[autofillType];
+    const startTime = autofillType === 'CUSTOM' ? autofillStart : preset.start;
+    const endTime = autofillType === 'CUSTOM' ? autofillEnd : preset.end;
+    const label = autofillType === 'CUSTOM' ? 'Custom Shift' : preset.label;
+
+    if (
+      !confirm(
+        `Apply ${label} to ${visibleEmployees.length} employee(s) across ${workingDates.length} working day(s)?\n\nWorking-day shifts will be overwritten and existing rest-day shifts in the range will be cleared.`,
+      )
+    ) {
+      return;
+    }
+
+    setApplying(true);
+    try {
+      const res = await api.post('/schedules/autofill', {
+        employeeIds: visibleEmployees.map((employee) => employee.id),
+        startDate,
+        endDate,
+        shiftType: autofillType,
+        startTime,
+        endTime,
+        workDays: customWorkDays,
+        daysOff: customDaysOff,
+      });
+      showNotification(
+        `${label} applied — ${res.data.created} created, ${res.data.updated} updated, ${res.data.cleared} rest-day cleared`,
+        'success',
+      );
+      setAutofillType('');
+      await loadSchedules();
+    } catch (error: any) {
+      showNotification(error.response?.data?.error || 'Failed to autofill shifts', 'error');
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const csvCell = (value: string) => (/[",\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value);
+
+  const shiftLabel = (schedule: Schedule) =>
+    schedule.shiftType === 'CUSTOM'
+      ? `Custom ${schedule.startTime}-${schedule.endTime}`
+      : SHIFT_PRESETS[schedule.shiftType]?.label ?? schedule.shiftType;
+
+  const handleExportCsv = () => {
+    const header = [
+      'Team',
+      'Name',
+      ...dates.map((d) => `${pad(d.getMonth() + 1)}/${pad(d.getDate())}/${d.getFullYear()}`),
+    ];
+    const rows = visibleEmployees.map((employee) => [
+      employee.team?.name ?? '',
+      employee.user.fullName,
+      ...dates.map((d) => {
+        const schedule = getScheduleForCell(employee.id, formatDateKey(d));
+        if (schedule) return shiftLabel(schedule);
+        return offSet.has(d.getDay()) ? 'Off' : '';
+      }),
+    ]);
+    const csv = [header, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n');
+    const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `schedules-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportFile = async (file: File) => {
+    setImporting(true);
+    try {
+      const table = parseCsv(await file.text());
+      if (table.length < 2) {
+        alert('That CSV has no data rows.');
+        return;
+      }
+
+      const header = table[0].map((h) => h.trim());
+      const nameIdx = header.findIndex((h) =>
+        ['name', 'employee', 'employee name'].includes(h.toLowerCase()),
+      );
+      const teamIdx = header.findIndex((h) => h.toLowerCase() === 'team');
+      if (nameIdx < 0) {
+        alert('The CSV must include a "Name" column.');
+        return;
+      }
+
+      const dateCols = header
+        .map((h, i) => ({ i, iso: parseHeaderDate(h) }))
+        .filter((col): col is { i: number; iso: string } => col.iso !== null);
+      if (dateCols.length === 0) {
+        alert('The CSV must include date columns (mm/dd/yyyy).');
+        return;
+      }
+
+      const byName = new Map<string, Employee[]>();
+      employees.forEach((employee) => {
+        const key = employee.user.fullName.trim().toLowerCase();
+        byName.set(key, [...(byName.get(key) ?? []), employee]);
+      });
+
+      const rows: {
+        employeeId: number;
+        date: string;
+        shiftType: string;
+        startTime?: string;
+        endTime?: string;
+      }[] = [];
+      const missingEmployees = new Set<string>();
+      let unknownCells = 0;
+
+      for (const row of table.slice(1)) {
+        const name = (row[nameIdx] ?? '').trim();
+        if (!name) continue;
+        const team = teamIdx >= 0 ? (row[teamIdx] ?? '').trim().toLowerCase() : '';
+        const matches = byName.get(name.toLowerCase()) ?? [];
+        const employee =
+          matches.find(
+            (candidate) =>
+              !team || (candidate.team?.name ?? '').toLowerCase() === team,
+          ) ?? matches[0];
+        if (!employee) {
+          missingEmployees.add(name);
+          continue;
+        }
+
+        for (const { i, iso } of dateCols) {
+          const raw = (row[i] ?? '').trim();
+          if (!raw) continue;
+          const value = raw.toLowerCase();
+
+          if (['off', 'day off', 'rest'].includes(value)) {
+            rows.push({ employeeId: employee.id, date: iso, shiftType: 'OFF' });
+            continue;
+          }
+
+          let type = '';
+          if (value.startsWith('morning')) type = 'MORNING';
+          else if (value.startsWith('afternoon')) type = 'AFTERNOON';
+          else if (value.startsWith('night')) type = 'NIGHT';
+          else if (value.startsWith('custom')) type = 'CUSTOM';
+          else {
+            unknownCells++;
+            continue;
+          }
+
+          let startTime = '';
+          let endTime = '';
+          if (type === 'CUSTOM') {
+            const times = raw.match(/(\d{1,2}:\d{2})\s*[-–]\s*(\d{1,2}:\d{2})/);
+            startTime = times?.[1] ?? SHIFT_PRESETS.CUSTOM.start;
+            endTime = times?.[2] ?? SHIFT_PRESETS.CUSTOM.end;
+          } else {
+            startTime = SHIFT_PRESETS[type].start;
+            endTime = SHIFT_PRESETS[type].end;
+          }
+
+          rows.push({ employeeId: employee.id, date: iso, shiftType: type, startTime, endTime });
         }
       }
 
-      setShowDefaultsModal(false);
-      fetchData();
-    } catch (error: any) {
-      showNotification(error.response?.data?.error || 'Failed to save defaults', 'error');
-    }
-  };
-
-  // Auto-populate
-  const handleAutoPopulate = async (employeeId?: number, overwrite = false) => {
-    const monthName = new Date(currentYear, currentMonth).toLocaleString('en-US', { month: 'long', year: 'numeric' });
-    const target = employeeId
-      ? employees.find(e => e.id === employeeId)?.user.fullName || 'this employee'
-      : 'all employees';
-
-    const message = overwrite
-      ? `Update ${monthName} schedules for ${target}?\n\nThis will overwrite ALL existing entries with defaults.`
-      : `Auto-fill ${monthName} schedules for ${target}?\n\nThis will fill empty days only. Existing entries won't be overwritten.`;
-
-    if (!confirm(message)) return;
-
-    try {
-      if (employeeId) {
-        const res = await api.post('/schedules/auto-populate', { employeeId, year: currentYear, month: currentMonth + 1, overwrite });
-        alert(`${overwrite ? 'Updated' : 'Created'} ${res.data.populated} schedule entries!`);
-      } else {
-        const res = await api.post('/schedules/auto-populate-all', { year: currentYear, month: currentMonth + 1, overwrite });
-        alert(`${overwrite ? 'Updated' : 'Created'} ${res.data.populated} schedule entries for all employees!`);
+      if (rows.length === 0) {
+        alert('No schedule values found in the CSV.');
+        return;
       }
-      fetchData();
+
+      const res = await api.post('/schedules/import', { rows });
+      alert(
+        `Import finished.\nApplied: ${res.data.applied}\nCleared: ${res.data.cleared}\nSkipped: ${res.data.skipped}` +
+          (missingEmployees.size ? `\nEmployees not found: ${[...missingEmployees].join(', ')}` : '') +
+          (unknownCells ? `\nUnrecognised cells: ${unknownCells}` : ''),
+      );
+      await loadSchedules();
     } catch (error: any) {
-      showNotification(error.response?.data?.error || 'Failed to auto-populate', 'error');
+      alert(error.response?.data?.error || error.message || 'Import failed');
+    } finally {
+      setImporting(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
-
-  const getScheduleForCell = (employeeId: number, date: string): Schedule | undefined => {
-    return schedules.find(s => s.employeeId === employeeId && s.date.startsWith(date));
-  };
-
-  // Header labels
-  const headerLabel = viewMode === 'month'
-    ? currentDate.toLocaleString('en-US', { month: 'long', year: 'numeric' })
-    : `${weekDates[0].toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} – ${weekDates[6].toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`;
-
-  if (loading) return (
-    <div className="flex items-center justify-center h-64">
-      <span className="material-symbols-outlined animate-spin text-primary text-4xl">progress_activity</span>
-    </div>
-  );
-
-  const displayEmployees = employees;
-
-  // Month view: build calendar grid
-  const firstDayOfMonth = new Date(currentYear, currentMonth, 1).getDay();
-  const calendarCells: (Date | null)[] = Array(firstDayOfMonth).fill(null).concat(monthDates);
-  while (calendarCells.length % 7 !== 0) calendarCells.push(null);
-
-  const displayDates = viewMode === 'month' ? monthDates : weekDates;
 
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-8">
-        <div>
-                    <h1 className="text-4xl md:text-5xl font-black text-on-surface tracking-tighter">Schedules</h1>
-          <p className="text-zinc-500 mt-1 max-w-md">Manage shifts and workforce allocation across the organization.</p>
+      <div>
+        <h1 className="text-4xl md:text-5xl font-black text-on-surface tracking-tighter">Schedules</h1>
+        <p className="text-zinc-500 mt-1 whitespace-nowrap">
+          Manage shifts and workforce allocation across the organization.
+        </p>
+      </div>
+
+      {/* Filters */}
+      <div className="bg-surface-container-lowest editorial-shadow rounded-xl p-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="space-y-1.5">
+            <label className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] block">Team</label>
+            <select
+              value={teamFilter}
+              onChange={(e) => setTeamFilter(e.target.value)}
+              className="w-full bg-zinc-50 border-none rounded-lg text-sm font-bold py-2 px-3 focus:ring-1 focus:ring-primary cursor-pointer"
+            >
+              <option value="ALL">All teams</option>
+              {teamOptions.map(([id, name]) => (
+                <option key={id} value={id}>{name}</option>
+              ))}
+              {hasUnassigned && <option value="NONE">No team</option>}
+            </select>
+          </div>
+          <div className="space-y-1.5">
+            <label className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] block">Name</label>
+            <input
+              type="search"
+              value={nameFilter}
+              onChange={(e) => setNameFilter(e.target.value)}
+              placeholder="Search by name"
+              className="w-full bg-zinc-50 border-none rounded-lg text-sm font-bold py-2 px-3 focus:ring-1 focus:ring-primary placeholder:font-medium placeholder:text-zinc-400"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] block">Start Date</label>
+            <input
+              type="date"
+              value={startDate}
+              onChange={(e) => setStartDate(e.target.value)}
+              className="w-full bg-zinc-50 border-none rounded-lg text-sm font-bold py-2 px-3 focus:ring-1 focus:ring-primary"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] block">End Date</label>
+            <input
+              type="date"
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+              className="w-full bg-zinc-50 border-none rounded-lg text-sm font-bold py-2 px-3 focus:ring-1 focus:ring-primary"
+            />
+          </div>
         </div>
+
         {isAdmin && (
-          <button
-            type="button"
-            onClick={() => handleAutoPopulate()}
-            className="primary-gradient text-white px-6 py-2.5 rounded-lg flex items-center gap-2 font-bold text-sm uppercase tracking-wider transition-all active:scale-95 shadow-lg shadow-primary/20"
-          >
-            <span className="material-symbols-outlined text-lg">auto_fix_high</span>
-            <span>Auto-fill Month</span>
-          </button>
+          <div className="mt-4 pt-4 border-t border-zinc-100 flex flex-wrap items-start gap-3">
+            <div className="space-y-1.5">
+              <label className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] block">
+                Autofill Shift
+              </label>
+              <select
+                value={autofillType}
+                onChange={(e) => setAutofillType(e.target.value)}
+                className="w-full bg-zinc-50 border-none rounded-lg text-sm font-bold py-2 px-3 focus:ring-1 focus:ring-primary cursor-pointer min-w-[190px]"
+              >
+                <option value="">Select shift…</option>
+                <option value="MORNING">Morning</option>
+                <option value="AFTERNOON">Afternoon</option>
+                <option value="NIGHT">Night</option>
+                <option value="CUSTOM">Custom Shift</option>
+              </select>
+
+              {autofillType === 'CUSTOM' && (
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <div>
+                    <label className="text-[9px] font-bold text-zinc-400 uppercase tracking-[0.15em] block mb-1">
+                      Start Time
+                    </label>
+                    <input
+                      type="time"
+                      value={autofillStart}
+                      onChange={(e) => setAutofillStart(e.target.value)}
+                      className="w-full bg-zinc-50 border-none rounded-lg text-sm font-bold py-2 px-2 focus:ring-1 focus:ring-primary"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[9px] font-bold text-zinc-400 uppercase tracking-[0.15em] block mb-1">
+                      End Time
+                    </label>
+                    <input
+                      type="time"
+                      value={autofillEnd}
+                      onChange={(e) => setAutofillEnd(e.target.value)}
+                      className="w-full bg-zinc-50 border-none rounded-lg text-sm font-bold py-2 px-2 focus:ring-1 focus:ring-primary"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] block">
+                Custom Work Week
+              </label>
+              <div className="flex items-center gap-1.5">
+                <select
+                  value={workFrom}
+                  onChange={(e) => setWorkFrom(Number(e.target.value))}
+                  className="bg-zinc-50 border-none rounded-lg text-sm font-bold py-2 px-2 focus:ring-1 focus:ring-primary cursor-pointer"
+                >
+                  {WEEK_ORDER.map((day) => (
+                    <option key={day} value={day}>{WEEK_LABELS[day]}</option>
+                  ))}
+                </select>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">to</span>
+                <select
+                  value={workTo}
+                  onChange={(e) => setWorkTo(Number(e.target.value))}
+                  className="bg-zinc-50 border-none rounded-lg text-sm font-bold py-2 px-2 focus:ring-1 focus:ring-primary cursor-pointer"
+                >
+                  {WEEK_ORDER.map((day) => (
+                    <option key={day} value={day}>{WEEK_LABELS[day]}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] block">
+                Custom Days Off
+              </label>
+              <div className="flex items-center gap-1.5">
+                <select
+                  value={offFrom}
+                  onChange={(e) => setOffFrom(Number(e.target.value))}
+                  className="bg-zinc-50 border-none rounded-lg text-sm font-bold py-2 px-2 focus:ring-1 focus:ring-primary cursor-pointer"
+                >
+                  {WEEK_ORDER.map((day) => (
+                    <option key={day} value={day}>{WEEK_LABELS[day]}</option>
+                  ))}
+                </select>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">to</span>
+                <select
+                  value={offTo}
+                  onChange={(e) => setOffTo(Number(e.target.value))}
+                  className="bg-zinc-50 border-none rounded-lg text-sm font-bold py-2 px-2 focus:ring-1 focus:ring-primary cursor-pointer"
+                >
+                  {WEEK_ORDER.map((day) => (
+                    <option key={day} value={day}>{WEEK_LABELS[day]}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="text-[10px] font-black uppercase tracking-[0.15em] block invisible">
+                Apply
+              </span>
+              <button
+                type="button"
+                onClick={handleAutofill}
+                disabled={!autofillType || applying || visibleEmployees.length === 0 || workingDates.length === 0}
+                className="primary-gradient text-white px-6 py-2 rounded-lg font-bold text-xs uppercase tracking-wider shadow-lg shadow-primary/20 active:scale-95 transition-all disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100"
+              >
+                {applying ? 'Applying…' : 'Apply'}
+              </button>
+            </div>
+
+            <div className="space-y-1.5 ml-auto">
+              <span className="text-[10px] font-black uppercase tracking-[0.15em] block invisible">
+                Count
+              </span>
+              <p className="text-[11px] font-medium text-zinc-400 py-2">
+                {visibleEmployees.length} employee(s) · {workingDates.length} working day(s)
+              </p>
+            </div>
+          </div>
         )}
       </div>
 
-      {/* Nav bar */}
-      <div className="bg-surface-container-lowest editorial-shadow rounded-xl p-4">
-        <div className="flex items-center justify-between">
-          <button type="button" onClick={() => navigate(-1)} className="p-2 hover:bg-zinc-100 rounded-lg transition-colors">
-            <span className="material-symbols-outlined text-zinc-600">chevron_left</span>
+      {isAdmin && (
+        <div className="flex items-center justify-end gap-2">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".csv,text/csv"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) void handleImportFile(file);
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={importing}
+            className="btn-toolbar bg-violet-500 hover:bg-violet-600 text-white shadow-lg shadow-violet-500/20 disabled:opacity-50"
+          >
+            {importing ? 'Importing…' : 'Import CSV'}
           </button>
-          <div className="text-center flex items-center gap-4">
-            <h2 className="text-lg font-black text-on-surface tracking-tight">{headerLabel}</h2>
-            <button type="button" onClick={() => setCurrentDate(new Date())} className="text-xs font-bold text-primary uppercase tracking-wider hover:underline">
-              Today
-            </button>
-            <div className="flex bg-zinc-100 rounded-lg p-0.5">
-              <button
-                type="button"
-                onClick={() => setViewMode('week')}
-                className={`px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider rounded-md transition-colors ${viewMode === 'week' ? 'bg-white shadow-sm text-on-surface' : 'text-zinc-500 hover:text-zinc-700'}`}
-              >
-                Week
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('month')}
-                className={`px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider rounded-md transition-colors ${viewMode === 'month' ? 'bg-white shadow-sm text-on-surface' : 'text-zinc-500 hover:text-zinc-700'}`}
-              >
-                Month
-              </button>
-            </div>
-          </div>
-          <button type="button" onClick={() => navigate(1)} className="p-2 hover:bg-zinc-100 rounded-lg transition-colors">
-            <span className="material-symbols-outlined text-zinc-600">chevron_right</span>
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="btn-toolbar bg-violet-800 hover:bg-violet-900 text-white shadow-lg shadow-violet-900/20"
+          >
+            Export CSV
           </button>
-        </div>
-      </div>
-
-      {/* Schedule Grid */}
-      <div className="bg-surface-container-low p-1 rounded-xl">
-       <div className="bg-surface-container-lowest editorial-shadow rounded-lg overflow-x-auto">
-        <table className="w-full">
-          <thead>
-            <tr className="bg-zinc-50">
-              <th className="px-4 py-3 text-left text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] sticky left-0 bg-zinc-50 min-w-[160px] z-10">
-                Employee
-              </th>
-              {displayDates.map(d => {
-                const isToday = formatDateKey(d) === formatDateKey(new Date());
-                return (
-                  <th key={formatDateKey(d)} className={`px-1 py-3 text-center text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] ${viewMode === 'month' ? 'min-w-[80px]' : 'min-w-[130px]'} ${isToday ? 'bg-primary/5' : ''}`}>
-                    <div>{DAY_NAMES[d.getDay()]}</div>
-                    <div className="text-sm">{d.getDate()}</div>
-                  </th>
-                );
-              })}
-              {isAdmin && (
-                <th className="px-2 py-3 text-center text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] sticky right-0 bg-zinc-50 min-w-[80px] z-10">
-                  Actions
-                </th>
-              )}
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-zinc-100">
-            {displayEmployees.map((emp) => (
-              <tr key={emp.id} className="hover:bg-zinc-50/50">
-                <td className="px-4 py-2 whitespace-nowrap sticky left-0 bg-white border-r border-zinc-100 z-10">
-                  <div className="text-sm font-bold text-on-surface tracking-tight">{emp.user?.fullName}</div>
-                  {emp.department && <div className="text-[10px] text-zinc-400 font-bold uppercase tracking-wider">{emp.department}</div>}
-                </td>
-                {displayDates.map(d => {
-                  const dateKey = formatDateKey(d);
-                  const schedule = getScheduleForCell(emp.id, dateKey);
-                  const isToday = dateKey === formatDateKey(new Date());
-                  const isCompact = viewMode === 'month';
-
-                  return (
-                    <td key={dateKey} className={`px-0.5 py-1 text-center ${isToday ? 'bg-primary/5' : ''}`}>
-                      {schedule ? (
-                        <div className={`rounded-md px-1 py-1 text-xs border ${SHIFT_PRESETS[schedule.shiftType]?.color || SHIFT_PRESETS.CUSTOM.color} ${isCompact ? '' : 'px-2 py-1.5'}`}>
-                          {isCompact ? (
-                            <div className="flex items-center justify-center gap-1">
-                              <span className={`w-2 h-2 rounded-full ${SHIFT_PRESETS[schedule.shiftType]?.badge || 'bg-gray-500'}`} />
-                              <span className="font-semibold text-[10px]">{SHIFT_PRESETS[schedule.shiftType]?.label?.charAt(0) || 'C'}</span>
-                            </div>
-                          ) : (
-                            <>
-                              <div className="font-semibold">{SHIFT_PRESETS[schedule.shiftType]?.label || schedule.shiftType}</div>
-                              <div className="opacity-75">{schedule.startTime} – {schedule.endTime}</div>
-                            </>
-                          )}
-                          {isAdmin && !isCompact && (
-                            <button type="button" onClick={() => handleDelete(schedule.id)} className="mt-1 text-red-500 hover:text-red-700">
-                              <span className="material-symbols-outlined text-xs">close</span>
-                            </button>
-                          )}
-                        </div>
-                      ) : isAdmin ? (
-                        <button
-                          type="button"
-                          onClick={() => openAddModal(emp.id, dateKey)}
-                          className={`w-full rounded-md border-2 border-dashed border-zinc-200 hover:border-primary hover:bg-primary/5 transition-colors flex items-center justify-center ${isCompact ? 'h-[28px]' : 'min-h-[48px]'}`}
-                        >
-                          <span className={`material-symbols-outlined text-zinc-400 ${isCompact ? 'text-xs' : 'text-sm'}`}>add</span>
-                        </button>
-                      ) : (
-                        <div className={`flex items-center justify-center text-zinc-300 text-xs ${isCompact ? 'h-[28px]' : 'min-h-[48px]'}`}>—</div>
-                      )}
-                    </td>
-                  );
-                })}
-                {isAdmin && (
-                  <td className="px-2 py-2 text-center sticky right-0 bg-white border-l border-zinc-100 z-10">
-                    <div className="flex flex-col gap-1">
-                      <button
-                        type="button"
-                        onClick={() => openDefaultsModal(emp.id)}
-                        title="Set default schedule"
-                        className="p-1.5 hover:bg-zinc-100 rounded-md transition-colors mx-auto"
-                      >
-                        <span className="material-symbols-outlined text-zinc-500 text-lg">settings</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleAutoPopulate(emp.id)}
-                        title="Auto-fill this employee"
-                        className="p-1.5 hover:bg-primary/10 rounded-md transition-colors mx-auto"
-                      >
-                        <span className="material-symbols-outlined text-primary text-lg">auto_fix_high</span>
-                      </button>
-                    </div>
-                  </td>
-                )}
-              </tr>
-            ))}
-            {displayEmployees.length === 0 && (
-              <tr>
-                <td colSpan={displayDates.length + 2} className="px-6 py-12 text-center text-zinc-400">
-                  <span className="material-symbols-outlined text-zinc-300 text-4xl block mb-2">event_busy</span>
-                  No employees found
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-       </div>
-      </div>
-
-      {/* Legend */}
-      <div className="flex items-center gap-4">
-        {Object.entries(SHIFT_PRESETS).map(([key, preset]) => (
-          <div key={key} className="flex items-center gap-1.5">
-            <span className={`w-3 h-3 rounded-full ${preset.badge}`} />
-            <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-widest">{preset.label}</span>
-          </div>
-        ))}
-      </div>
-
-      {/* ===== ADD SHIFT MODAL ===== */}
-      {showAddModal && (
-        <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center p-4 z-50">
-          <div className="bg-surface-container-lowest editorial-shadow-lg rounded-xl p-8 w-full max-w-md">
-            <div className="mb-6">
-              <span className="text-[10px] font-bold text-primary uppercase tracking-[0.2em] block mb-1">Schedule Entry</span>
-              <h2 className="text-2xl font-black text-on-surface tracking-tighter">Add Shift</h2>
-            </div>
-            <form onSubmit={handleAddSubmit} className="space-y-4">
-              <div>
-                <label className="text-[10px] font-bold text-zinc-400 uppercase tracking-[0.2em] block mb-2">Shift Type</label>
-                <div className="grid grid-cols-4 gap-2">
-                  {Object.entries(SHIFT_PRESETS).map(([key, preset]) => (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => handleShiftTypeChange(key)}
-                      className={`px-3 py-2 rounded-lg text-xs font-medium border transition-all ${formData.shiftType === key ? preset.color + ' ring-2 ring-offset-1 ring-primary' : 'border-gray-200 text-gray-600 hover:bg-gray-50'}`}
-                    >
-                      {preset.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="text-[10px] font-bold text-zinc-400 uppercase tracking-[0.2em] block mb-2">Start Time</label>
-                  <input type="time" value={formData.startTime} onChange={e => setFormData({ ...formData, startTime: e.target.value })} required className="w-full px-4 py-3 bg-surface-container-low border-none rounded-lg text-sm font-medium focus:ring-1 focus:ring-primary focus:outline-none" />
-                </div>
-                <div>
-                  <label className="text-[10px] font-bold text-zinc-400 uppercase tracking-[0.2em] block mb-2">End Time</label>
-                  <input type="time" value={formData.endTime} onChange={e => setFormData({ ...formData, endTime: e.target.value })} required className="w-full px-4 py-3 bg-surface-container-low border-none rounded-lg text-sm font-medium focus:ring-1 focus:ring-primary focus:outline-none" />
-                </div>
-              </div>
-              <div>
-                <label className="text-[10px] font-bold text-zinc-400 uppercase tracking-[0.2em] block mb-2">Break (minutes)</label>
-                <input type="number" value={formData.breakMinutes} onChange={e => setFormData({ ...formData, breakMinutes: parseInt(e.target.value) || 0 })} className="w-full px-4 py-3 bg-surface-container-low border-none rounded-lg text-sm font-medium focus:ring-1 focus:ring-primary focus:outline-none" />
-              </div>
-              <div>
-                <label className="text-[10px] font-bold text-zinc-400 uppercase tracking-[0.2em] block mb-2">Notes</label>
-                <textarea value={formData.notes} onChange={e => setFormData({ ...formData, notes: e.target.value })} rows={2} className="w-full px-4 py-3 bg-surface-container-low border-none rounded-lg text-sm font-medium focus:ring-1 focus:ring-primary focus:outline-none resize-none" />
-              </div>
-              <div className="flex justify-end gap-3 pt-2">
-                <button type="button" onClick={() => setShowAddModal(false)} className="px-6 py-2.5 bg-surface-container-low text-zinc-600 rounded-lg font-bold text-sm uppercase tracking-wider hover:bg-surface-container-high transition-all">Cancel</button>
-                <button type="submit" className="primary-gradient text-white px-6 py-2.5 rounded-lg font-bold text-sm uppercase tracking-wider transition-all active:scale-95 shadow-lg shadow-primary/20">Add Shift</button>
-              </div>
-            </form>
-          </div>
         </div>
       )}
 
-      {/* ===== DEFAULT SCHEDULE MODAL ===== */}
-      {showDefaultsModal && selectedEmployeeId && (
-        <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center p-4 z-50">
-          <div className="bg-surface-container-lowest editorial-shadow-lg rounded-xl p-8 w-full max-w-2xl max-h-[90vh] overflow-y-auto">
-            <div className="flex justify-between items-center mb-2">
-              <div>
-                <span className="text-[10px] font-bold text-primary uppercase tracking-[0.2em] block mb-1">Weekly Pattern</span>
-                <h2 className="text-2xl font-black text-on-surface tracking-tighter">
-                  Default Schedule — {employees.find(e => e.id === selectedEmployeeId)?.user.fullName}
-                </h2>
-              </div>
-              <button type="button" onClick={() => setShowDefaultsModal(false)} className="p-2 hover:bg-zinc-100 rounded-lg">
-                <span className="material-symbols-outlined text-zinc-500">close</span>
-              </button>
+      {/* Schedule grid */}
+      <div className="bg-surface-container-low p-1 rounded-xl">
+        <div className="bg-surface-container-lowest editorial-shadow rounded-lg overflow-x-auto">
+          {loading ? (
+            <div className="flex items-center justify-center h-40">
+              <span className="material-symbols-outlined animate-spin text-primary text-3xl">progress_activity</span>
             </div>
-            <p className="text-sm text-zinc-500 mb-6">
-              Set the default weekly pattern. Use "Auto-fill Month" to populate schedules from these defaults.
-            </p>
-
-            <div className="space-y-3">
-              {defaultDays.map(day => (
-                <div key={day.dayOfWeek} className={`flex items-center gap-3 p-3 rounded-lg border ${day.isOff ? 'bg-zinc-50 border-zinc-200 opacity-60' : 'border-zinc-200'}`}>
-                  <div className="w-20 text-sm font-bold text-on-surface tracking-tight">{DAY_NAMES_FULL[day.dayOfWeek]}</div>
-                  <label className="flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={day.isOff}
-                      onChange={e => updateDefaultDay(day.dayOfWeek, 'isOff', e.target.checked)}
-                      className="rounded border-zinc-300"
-                    />
-                    <span className="text-[10px] font-bold text-zinc-500 uppercase tracking-wider">Off</span>
-                  </label>
-                  {!day.isOff && (
-                    <>
-                      <select
-                        value={day.shiftType}
-                        onChange={e => updateDefaultDay(day.dayOfWeek, 'shiftType', e.target.value)}
-                        className="px-2 py-1.5 text-sm bg-surface-container-low border-none rounded-lg focus:ring-1 focus:ring-primary outline-none"
+          ) : (
+            <table className="w-full border-collapse">
+              <thead>
+                <tr className="bg-zinc-50">
+                  <th className={th}>Team</th>
+                  <th className={th}>Name</th>
+                  {dates.map((d) => {
+                    const key = formatDateKey(d);
+                    const isToday = key === todayKey;
+                    const isOff = offSet.has(d.getDay());
+                    return (
+                      <th
+                        key={key}
+                        title={isOff ? 'Day off' : undefined}
+                        className={`${th} text-center min-w-[78px] ${
+                          isOff ? 'bg-zinc-100' : isToday ? 'bg-primary/5' : ''
+                        }`}
                       >
-                        {Object.entries(SHIFT_PRESETS).map(([key, preset]) => (
-                          <option key={key} value={key}>{preset.label}</option>
-                        ))}
-                      </select>
-                      <input type="time" value={day.startTime} onChange={e => updateDefaultDay(day.dayOfWeek, 'startTime', e.target.value)} className="px-2 py-1.5 text-sm bg-surface-container-low border-none rounded-lg focus:ring-1 focus:ring-primary outline-none" />
-                      <span className="text-zinc-400">–</span>
-                      <input type="time" value={day.endTime} onChange={e => updateDefaultDay(day.dayOfWeek, 'endTime', e.target.value)} className="px-2 py-1.5 text-sm bg-surface-container-low border-none rounded-lg focus:ring-1 focus:ring-primary outline-none" />
-                    </>
-                  )}
-                </div>
-              ))}
-            </div>
+                        <div className="text-[11px] font-black text-zinc-700 tracking-normal">
+                          {pad(d.getMonth() + 1)}/{pad(d.getDate())}
+                        </div>
+                        <div className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider">
+                          {DAY_NAMES[d.getDay()]}
+                        </div>
+                      </th>
+                    );
+                  })}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-100">
+                {visibleEmployees.map((employee) => (
+                  <tr key={employee.id} className="hover:bg-zinc-50/50">
+                    <td className={`${td} whitespace-nowrap`}>{employee.team?.name || '—'}</td>
+                    <td className={`${td} font-bold text-on-surface whitespace-nowrap`}>
+                      {employee.user.fullName}
+                    </td>
+                    {dates.map((d) => {
+                      const dateKey = formatDateKey(d);
+                      const schedule = getScheduleForCell(employee.id, dateKey);
+                      const isToday = dateKey === todayKey;
+                      const isOff = offSet.has(d.getDay());
+                      return (
+                        <td
+                          key={dateKey}
+                          className={`px-1 py-1 text-center align-middle ${
+                            isOff ? 'bg-zinc-50' : isToday ? 'bg-primary/5' : ''
+                          }`}
+                        >
+                          {isAdmin ? (
+                            <select
+                              value={schedule?.shiftType ?? ''}
+                              onChange={(e) =>
+                                handleCellChange(employee.id, dateKey, schedule, e.target.value)
+                              }
+                              className={`w-full rounded-md border px-1 py-1 text-[11px] font-semibold focus:ring-1 focus:ring-primary focus:outline-none cursor-pointer ${
+                                schedule
+                                  ? SHIFT_STYLES[schedule.shiftType] ?? 'border-zinc-200 bg-white text-zinc-700'
+                                  : 'border-zinc-200 bg-white text-zinc-400'
+                              }`}
+                              title={
+                                schedule
+                                  ? `${SHIFT_PRESETS[schedule.shiftType]?.label ?? schedule.shiftType} ${schedule.startTime}–${schedule.endTime}`
+                                  : 'Set shift'
+                              }
+                            >
+                              <option value="">{isOff ? 'Off' : '—'}</option>
+                              {SHIFT_OPTIONS.map((type) => (
+                                <option key={type} value={type}>
+                                  {SHIFT_PRESETS[type].label}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <span
+                              className={`inline-block rounded-md border px-1.5 py-0.5 text-[11px] font-semibold whitespace-nowrap ${
+                                schedule
+                                  ? SHIFT_STYLES[schedule.shiftType] ?? 'border-transparent text-zinc-600'
+                                  : 'border-transparent text-zinc-400'
+                              }`}
+                              title={schedule ? `${schedule.startTime}–${schedule.endTime}` : undefined}
+                            >
+                              {schedule
+                                ? SHIFT_PRESETS[schedule.shiftType]?.label ?? schedule.shiftType
+                                : isOff
+                                  ? 'Off'
+                                  : '—'}
+                            </span>
+                          )}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+                {visibleEmployees.length === 0 && (
+                  <tr>
+                    <td colSpan={dates.length + 2} className="px-6 py-10 text-center text-zinc-400 font-medium">
+                      No employees found for these filters.
+                    </td>
+                  </tr>
+                )}
+                {dates.length === 0 && (
+                  <tr>
+                    <td colSpan={2} className="px-6 py-10 text-center text-zinc-400 font-medium">
+                      Choose a valid start and end date to view schedules.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </div>
 
-            <div className="flex justify-between gap-3 mt-6">
-              <button type="button" onClick={() => setShowDefaultsModal(false)} className="px-6 py-2.5 bg-surface-container-low text-zinc-600 rounded-lg font-bold text-sm uppercase tracking-wider hover:bg-surface-container-high transition-all">
-                Cancel
-              </button>
-              <div className="flex gap-2">
-                <button type="button" onClick={() => handleSaveDefaults(false)} className="px-6 py-2.5 bg-surface-container-low text-zinc-600 rounded-lg font-bold text-sm uppercase tracking-wider hover:bg-surface-container-high transition-all">
-                  Save Defaults
+      {/* Custom shift modal */}
+      {customCell && (
+        <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+          <div className="bg-surface-container-lowest editorial-shadow-lg rounded-xl p-8 w-full max-w-md">
+            <div className="mb-6">
+              <h2 className="text-2xl font-black text-on-surface tracking-tighter">Custom Shift</h2>
+            </div>
+            <form onSubmit={handleCustomSubmit} className="space-y-5">
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="text-[10px] font-bold text-zinc-400 uppercase tracking-[0.2em] block mb-2">
+                    Start Time
+                  </label>
+                  <input
+                    type="time"
+                    value={customForm.startTime}
+                    onChange={(e) => setCustomForm({ ...customForm, startTime: e.target.value })}
+                    required
+                    className="w-full px-4 py-3 bg-surface-container-low border-none rounded-lg text-sm font-medium focus:ring-1 focus:ring-primary focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold text-zinc-400 uppercase tracking-[0.2em] block mb-2">
+                    End Time
+                  </label>
+                  <input
+                    type="time"
+                    value={customForm.endTime}
+                    onChange={(e) => setCustomForm({ ...customForm, endTime: e.target.value })}
+                    required
+                    className="w-full px-4 py-3 bg-surface-container-low border-none rounded-lg text-sm font-medium focus:ring-1 focus:ring-primary focus:outline-none"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="text-[10px] font-bold text-zinc-400 uppercase tracking-[0.2em] block mb-2">
+                  Notes
+                </label>
+                <textarea
+                  value={customForm.notes}
+                  onChange={(e) => setCustomForm({ ...customForm, notes: e.target.value })}
+                  rows={3}
+                  className="w-full px-4 py-3 bg-surface-container-low border-none rounded-lg text-sm font-medium focus:ring-1 focus:ring-primary focus:outline-none resize-none"
+                />
+              </div>
+              <div className="flex justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setCustomCell(null)}
+                  className="px-6 py-2.5 bg-surface-container-low text-zinc-600 rounded-lg font-bold text-sm uppercase tracking-wider hover:bg-surface-container-high transition-all"
+                >
+                  Cancel
                 </button>
-                <button type="button" onClick={() => handleSaveDefaults(true)} className="primary-gradient text-white px-6 py-2.5 rounded-lg font-bold text-sm uppercase tracking-wider transition-all active:scale-95 shadow-lg shadow-primary/20 flex items-center gap-2">
-                  <span className="material-symbols-outlined text-lg">auto_fix_high</span>
-                  Save & Update Month
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="primary-gradient text-white px-6 py-2.5 rounded-lg font-bold text-sm uppercase tracking-wider transition-all active:scale-95 shadow-lg shadow-primary/20 disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {saving ? 'Saving…' : 'Save'}
                 </button>
               </div>
-            </div>
+            </form>
           </div>
         </div>
       )}

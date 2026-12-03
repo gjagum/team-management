@@ -278,6 +278,255 @@ schedulesRouter.post('/auto-populate-all', requirePermission('schedules.create')
 
 // ===================== CRUD =====================
 
+// Apply one shift to the filtered employees over a date range.
+schedulesRouter.post('/autofill', requirePermission('schedules.create'), async (c) => {
+  const { employeeIds, startDate, endDate, shiftType, startTime, endTime, workDays, daysOff } =
+    await c.req.json();
+
+  const ids = Array.isArray(employeeIds)
+    ? employeeIds.map(Number).filter((id) => Number.isInteger(id) && id > 0)
+    : [];
+  if (ids.length === 0) return c.json({ error: 'Select at least one employee' }, 400);
+  if (!startDate || !endDate) return c.json({ error: 'startDate and endDate are required' }, 400);
+
+  const start = new Date(`${startDate}T00:00:00.000Z`);
+  const end = new Date(`${endDate}T00:00:00.000Z`);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) {
+    return c.json({ error: 'Invalid date range' }, 400);
+  }
+
+  const SHIFT_TYPES = ['MORNING', 'AFTERNOON', 'NIGHT', 'CUSTOM'] as const;
+  if (!SHIFT_TYPES.includes(shiftType)) {
+    return c.json({ error: 'shiftType must be MORNING, AFTERNOON, NIGHT or CUSTOM' }, 400);
+  }
+  if (!/^\d{2}:\d{2}$/.test(String(startTime)) || !/^\d{2}:\d{2}$/.test(String(endTime))) {
+    return c.json({ error: 'startTime and endTime must be HH:mm' }, 400);
+  }
+
+  const dates: Date[] = [];
+  for (let d = new Date(start); d <= end; d.setUTCDate(d.getUTCDate() + 1)) {
+    dates.push(new Date(d));
+  }
+  if (dates.length > 366) return c.json({ error: 'Date range is too large' }, 400);
+
+  // Working days come from the request (custom ranges) or, failing that, from
+  // Settings → Schedule & Shifts.
+  const parseDays = (value: unknown): number[] | null => {
+    if (!Array.isArray(value)) return null;
+    return [...new Set(value.map(Number).filter((day) => Number.isInteger(day) && day >= 0 && day <= 6))];
+  };
+  let requestedWorkDays = parseDays(workDays);
+  let requestedDaysOff = parseDays(daysOff);
+
+  if (!requestedWorkDays || !requestedDaysOff) {
+    const settingRows = await (prisma as any).appSettings.findMany({
+      where: { key: { in: ['schedule.work_days', 'schedule.days_off'] } },
+    });
+    const byKey = new Map<string, string>(settingRows.map((row: any) => [row.key, row.value]));
+    const settingsWork = String(byKey.get('schedule.work_days') ?? '1,2,3,4,5')
+      .split(',')
+      .map((value) => Number(value.trim()))
+      .filter((day) => Number.isInteger(day) && day >= 0 && day <= 6);
+    const settingsOff = String(byKey.get('schedule.days_off') ?? '0,6')
+      .split(',')
+      .map((value) => Number(value.trim()))
+      .filter((day) => Number.isInteger(day) && day >= 0 && day <= 6);
+    requestedWorkDays = requestedWorkDays ?? settingsWork;
+    requestedDaysOff = requestedDaysOff ?? settingsOff;
+  }
+
+  const workSet = new Set(requestedWorkDays);
+  const offSet = new Set(requestedDaysOff);
+  const workingDates = dates.filter(
+    (date) => workSet.has(date.getUTCDay()) && !offSet.has(date.getUTCDay()),
+  );
+
+  const employees = await prisma.employee.findMany({
+    where: { id: { in: ids } },
+    select: { id: true },
+  });
+  if (employees.length === 0) return c.json({ error: 'No matching employees' }, 404);
+
+  const existing = await prisma.schedule.findMany({
+    where: { employeeId: { in: employees.map((e) => e.id) }, date: { gte: start, lte: end } },
+    select: { id: true, employeeId: true, date: true },
+  });
+  const existingByCell = new Map(
+    existing.map((row) => [`${row.employeeId}|${row.date.toISOString().slice(0, 10)}`, row.id]),
+  );
+
+  const type = shiftType as (typeof SHIFT_TYPES)[number];
+  const updates: number[] = [];
+  const creates: {
+    employeeId: number;
+    date: Date;
+    shiftType: (typeof SHIFT_TYPES)[number];
+    startTime: string;
+    endTime: string;
+    breakMinutes: number;
+  }[] = [];
+
+  // Rest days are non-working: clear any existing shift in the range.
+  const restCells = new Set<string>();
+  for (const employee of employees) {
+    for (const date of dates) {
+      if (offSet.has(date.getUTCDay())) {
+        restCells.add(`${employee.id}|${date.toISOString().slice(0, 10)}`);
+      }
+    }
+  }
+  const clears = existing
+    .filter((row) => restCells.has(`${row.employeeId}|${row.date.toISOString().slice(0, 10)}`))
+    .map((row) => row.id);
+
+  for (const employee of employees) {
+    for (const date of workingDates) {
+      const key = `${employee.id}|${date.toISOString().slice(0, 10)}`;
+      const existingId = existingByCell.get(key);
+      if (existingId) {
+        updates.push(existingId);
+      } else {
+        creates.push({
+          employeeId: employee.id,
+          date,
+          shiftType: type,
+          startTime,
+          endTime,
+          breakMinutes: 60,
+        });
+      }
+    }
+  }
+
+  await prisma.$transaction([
+    ...updates.map((id) =>
+      prisma.schedule.update({
+        where: { id },
+        data: { shiftType: type, startTime, endTime },
+      }),
+    ),
+    ...(creates.length ? [prisma.schedule.createMany({ data: creates, skipDuplicates: true })] : []),
+    ...(clears.length ? [prisma.schedule.deleteMany({ where: { id: { in: clears } } })] : []),
+  ]);
+
+  await auditLog((c as any).user.userId, 'UPDATE', 'schedule_autofill', null, null, {
+    employeeIds: employees.map((e) => e.id),
+    startDate,
+    endDate,
+    shiftType,
+    startTime,
+    endTime,
+    created: creates.length,
+    updated: updates.length,
+    cleared: clears.length,
+  });
+
+  return c.json({ created: creates.length, updated: updates.length, cleared: clears.length });
+});
+
+// Bulk import of schedule cells (CSV import).
+schedulesRouter.post('/import', requirePermission('schedules.create'), async (c: any) => {
+  const { rows } = await c.req.json();
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return c.json({ error: 'No schedule rows to import' }, 400);
+  }
+  if (rows.length > 2000) {
+    return c.json({ error: 'Too many rows (max 2000)' }, 400);
+  }
+
+  const SHIFT_TYPES = ['MORNING', 'AFTERNOON', 'NIGHT', 'CUSTOM'] as const;
+  type ShiftTypeValue = (typeof SHIFT_TYPES)[number];
+  const datePattern = /^\d{4}-\d{2}-\d{2}$/;
+  const timePattern = /^\d{2}:\d{2}$/;
+
+  const entries: {
+    employeeId: number;
+    date: Date;
+    shiftType?: ShiftTypeValue;
+    startTime?: string;
+    endTime?: string;
+    notes?: string;
+    clear?: boolean;
+  }[] = [];
+  let skipped = 0;
+
+  for (const row of rows) {
+    const employeeId = Number(row?.employeeId);
+    const dateStr = String(row?.date ?? '');
+    if (!Number.isInteger(employeeId) || employeeId <= 0 || !datePattern.test(dateStr)) {
+      skipped++;
+      continue;
+    }
+
+    const type = String(row?.shiftType ?? '').toUpperCase();
+    const date = new Date(`${dateStr}T00:00:00.000Z`);
+
+    if (type === 'OFF') {
+      entries.push({ employeeId, date, clear: true });
+      continue;
+    }
+
+    if (!SHIFT_TYPES.includes(type as ShiftTypeValue)) {
+      skipped++;
+      continue;
+    }
+
+    const startTime = String(row?.startTime ?? '');
+    const endTime = String(row?.endTime ?? '');
+    if (!timePattern.test(startTime) || !timePattern.test(endTime)) {
+      skipped++;
+      continue;
+    }
+
+    entries.push({
+      employeeId,
+      date,
+      shiftType: type as ShiftTypeValue,
+      startTime,
+      endTime,
+      notes: typeof row?.notes === 'string' && row.notes ? row.notes : undefined,
+    });
+  }
+
+  if (entries.length === 0) {
+    return c.json({ error: 'No valid schedule rows found' }, 400);
+  }
+
+  let applied = 0;
+  let cleared = 0;
+
+  await prisma.$transaction(
+    entries.map((entry) => {
+      if (entry.clear) {
+        cleared++;
+        return prisma.schedule.deleteMany({
+          where: { employeeId: entry.employeeId, date: entry.date },
+        });
+      }
+      applied++;
+      const data = {
+        shiftType: entry.shiftType!,
+        startTime: entry.startTime!,
+        endTime: entry.endTime!,
+        ...(entry.notes !== undefined ? { notes: entry.notes } : {}),
+      };
+      return prisma.schedule.upsert({
+        where: { employeeId_date: { employeeId: entry.employeeId, date: entry.date } },
+        update: data,
+        create: { employeeId: entry.employeeId, date: entry.date, breakMinutes: 60, ...data },
+      });
+    }),
+  );
+
+  await auditLog(c.user.userId, 'UPDATE', 'schedule_import', null, null, {
+    applied,
+    cleared,
+    skipped,
+  });
+
+  return c.json({ applied, cleared, skipped });
+});
+
 // Create schedule
 schedulesRouter.post('/', requirePermission('schedules.create'), async (c) => {
   const data = await c.req.json();

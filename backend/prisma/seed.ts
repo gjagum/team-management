@@ -629,6 +629,22 @@ async function seed() {
       dataType: "number",
     },
     {
+      key: "schedule.work_days",
+      value: "1,2,3,4,5",
+      category: "schedule",
+      label: "Work Days",
+      description: "Days of the week employees are scheduled to work",
+      dataType: "string",
+    },
+    {
+      key: "schedule.days_off",
+      value: "0,6",
+      category: "schedule",
+      label: "Days Off",
+      description: "Rest days — Saturday and Sunday by default",
+      dataType: "string",
+    },
+    {
       key: "schedule.default_break_minutes",
       value: "60",
       category: "schedule",

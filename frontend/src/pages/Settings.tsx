@@ -68,7 +68,23 @@ const inputBaseClass = 'w-full px-4 py-3 bg-surface-container-low border-none ro
 const inputChangedClass = 'ring-1 ring-primary/30 bg-primary/5';
 
 // Preferred order inside a category (API returns keys alphabetically).
-const SETTING_ORDER = ['leave.annual_vacation_allowance', 'leave.annual_sick_allowance'];
+const SETTING_ORDER = [
+  'schedule.work_days',
+  'schedule.days_off',
+  'leave.annual_vacation_allowance',
+  'leave.annual_sick_allowance',
+];
+
+const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0];
+const WEEK_LABELS: Record<number, string> = {
+  0: 'Sun',
+  1: 'Mon',
+  2: 'Tue',
+  3: 'Wed',
+  4: 'Thu',
+  5: 'Fri',
+  6: 'Sat',
+};
 
 export default function Settings() {
   const { user } = useAuth();
@@ -178,6 +194,50 @@ export default function Settings() {
         <select value={value} onChange={(e) => handleChange(setting.key, e.target.value)} disabled={!isAdmin} className={cls}>
           {CURRENCY_OPTIONS.map((c) => (<option key={c} value={c}>{c}</option>))}
         </select>
+      );
+    }
+
+    if (setting.key === 'schedule.work_days' || setting.key === 'schedule.days_off') {
+      const offValue = editedValues['schedule.days_off'] ?? '0,6';
+      const offSet = new Set(
+        offValue
+          .split(',')
+          .map((part) => Number(part.trim()))
+          .filter((day) => Number.isInteger(day) && day >= 0 && day <= 6),
+      );
+      const isWorkDays = setting.key === 'schedule.work_days';
+
+      // Work days and days off are complements; toggling one updates both.
+      const toggle = (day: number) => {
+        const nextOff = new Set(offSet);
+        if (nextOff.has(day)) nextOff.delete(day);
+        else nextOff.add(day);
+        const workDays = [0, 1, 2, 3, 4, 5, 6].filter((d) => !nextOff.has(d));
+        handleChange('schedule.work_days', workDays.join(','));
+        handleChange('schedule.days_off', [...nextOff].sort((a, b) => a - b).join(','));
+      };
+
+      return (
+        <div className="flex flex-wrap gap-1.5">
+          {WEEK_ORDER.map((day) => {
+            const selected = isWorkDays ? !offSet.has(day) : offSet.has(day);
+            return (
+              <button
+                key={day}
+                type="button"
+                disabled={!isAdmin}
+                onClick={() => toggle(day)}
+                className={`px-2.5 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wider border transition-colors disabled:opacity-60 disabled:cursor-not-allowed ${
+                  selected
+                    ? 'bg-primary text-white border-primary'
+                    : 'bg-surface-container-low text-zinc-500 border-zinc-200 hover:border-primary/40'
+                }`}
+              >
+                {WEEK_LABELS[day]}
+              </button>
+            );
+          })}
+        </div>
       );
     }
 
