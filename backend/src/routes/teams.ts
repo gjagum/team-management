@@ -89,7 +89,7 @@ teamsRouter.post("/", requirePermission("teams.create"), async (c) => {
   let teamLeaderEmployee: any = null;
   if (data.teamLeaderId) {
     teamLeaderEmployee = await prisma.employee.findUnique({
-      where: { id: data.teamLeaderId },
+      where: { id: Number(data.teamLeaderId) },
       include: { user: true },
     });
     if (!teamLeaderEmployee)
@@ -99,7 +99,8 @@ teamsRouter.post("/", requirePermission("teams.create"), async (c) => {
   // Validate alternate approver if provided
   if (data.alternateApproverId) {
     const alt = await prisma.employee.findUnique({
-      where: { id: data.alternateApproverId },
+      where: { id: Number(data.alternateApproverId) },
+      include: { user: { select: { fullName: true } } },
     });
     if (!alt)
       return c.json({ error: "Alternate approver employee not found" }, 400);
@@ -168,7 +169,7 @@ teamsRouter.put("/:id", requirePermission("teams.update"), async (c) => {
   let teamLeaderEmployee: any = null;
   if (updateData.teamLeaderId) {
     teamLeaderEmployee = await prisma.employee.findUnique({
-      where: { id: updateData.teamLeaderId },
+      where: { id: Number(updateData.teamLeaderId) },
       include: { user: true },
     });
     if (!teamLeaderEmployee)
@@ -178,7 +179,8 @@ teamsRouter.put("/:id", requirePermission("teams.update"), async (c) => {
   // Validate alternate approver if provided
   if (updateData.alternateApproverId) {
     const alt = await prisma.employee.findUnique({
-      where: { id: updateData.alternateApproverId },
+      where: { id: Number(updateData.alternateApproverId) },
+      include: { user: { select: { fullName: true } } },
     });
     if (!alt)
       return c.json({ error: "Alternate approver employee not found" }, 400);
@@ -264,7 +266,7 @@ teamsRouter.delete("/:id", requirePermission("teams.delete"), async (c) => {
     });
     if (leader && leader.user.role === "TEAM_LEADER") {
       const otherTeams = await prisma.team.count({
-        where: { teamLeaderId: oldTeam.teamLeaderId },
+        where: { teamLeaderId: oldTeam.teamLeaderId, id: { not: id } },
       });
       if (otherTeams === 0) {
         await prisma.user.update({

@@ -52,8 +52,8 @@ model Employee {
   onboardingTasks OnboardingTask[]
   approvedLeaves LeaveRequest[] @relation("LeaveApprover")
   approvedOvertimes OvertimeRecord[] @relation("OvertimeApprover")
-  leaderOfTeam     Team?     @relation("TeamLeader")
-  alternateForTeam Team?     @relation("AlternateApprover")
+  leaderOfTeam     Team[]    @relation("TeamLeader")
+  alternateForTeam Team[]    @relation("AlternateApprover")
 
   @@map("employees")
 }
@@ -62,8 +62,8 @@ model Team {
   id                 Int       @id @default(autoincrement())
   name               String
   description        String?
-  teamLeaderId       Int?      @unique @map("team_leader_id")
-  alternateApproverId Int?     @unique @map("alternate_approver_id")
+  teamLeaderId       Int?      @map("team_leader_id")
+  alternateApproverId Int?     @map("alternate_approver_id")
   createdAt          DateTime  @default(now()) @map("created_at")
   updatedAt          DateTime  @updatedAt @map("updated_at")
 
