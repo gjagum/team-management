@@ -1,10 +1,41 @@
 import { Hono } from 'hono';
-import { authMiddleware, requirePermission, auditLog } from '../middleware/auth.ts';
+import { authMiddleware, requirePermission, requireRole, auditLog } from '../middleware/auth.ts';
 import { prisma } from '../db.ts';
 
 const schedulesRouter = new Hono();
 
 schedulesRouter.use('/*', authMiddleware);
+
+/**
+ * Employees whose schedules the caller may see/edit.
+ *   ADMIN                  -> null (everyone)
+ *   MANAGER / TEAM_LEADER  -> own record + members of teams they lead/alternate
+ *   EMPLOYEE               -> only themselves
+ */
+async function visibleEmployeeIds(c: any): Promise<number[] | null> {
+  const { userId, role } = c.user;
+  if (role === 'ADMIN') return null;
+
+  const me = await prisma.employee.findUnique({ where: { userId } });
+  if (!me) return [];
+
+  if (role === 'MANAGER' || role === 'TEAM_LEADER') {
+    const teams = await prisma.team.findMany({
+      where: { OR: [{ teamLeaderId: me.id }, { alternateApproverId: me.id }] },
+      select: { id: true },
+    });
+    const teamIds = teams.map((team) => team.id);
+    const members = teamIds.length
+      ? await prisma.employee.findMany({
+          where: { teamId: { in: teamIds } },
+          select: { id: true },
+        })
+      : [];
+    return [...new Set([me.id, ...members.map((member) => member.id)])];
+  }
+
+  return [me.id];
+}
 
 // Get all schedules (with optional date range filter)
 schedulesRouter.get('/', requirePermission('schedules.read'), async (c) => {
@@ -23,19 +54,15 @@ schedulesRouter.get('/', requirePermission('schedules.read'), async (c) => {
     where.date = { gte: new Date(startDate) };
   }
 
-  // If user is an employee, they can only see their own schedule
-  if (c.user!.role === 'EMPLOYEE') {
-    const employee = await prisma.employee.findUnique({
-      where: { userId: c.user!.userId }
-    });
-    if (employee) {
-      where.employeeId = employee.id;
-    } else {
-      // If no employee profile, return empty
-      return c.json([]);
-    }
-  } else if (employeeId) {
-    where.employeeId = parseInt(employeeId);
+  // Scope by role: admins see everyone, managers/team leaders their teams,
+  // employees only themselves.
+  const allowed = await visibleEmployeeIds(c);
+  const requestedId = employeeId ? parseInt(employeeId) : null;
+  if (allowed !== null) {
+    if (requestedId && !allowed.includes(requestedId)) return c.json([]);
+    where.employeeId = requestedId ?? { in: allowed };
+  } else if (requestedId) {
+    where.employeeId = requestedId;
   }
 
   const schedules = await prisma.schedule.findMany({
@@ -57,6 +84,20 @@ schedulesRouter.get('/', requirePermission('schedules.read'), async (c) => {
   });
 
   return c.json(schedules);
+});
+
+// Employees visible to the caller (used by the grid, filters and CSV).
+schedulesRouter.get('/employees', requirePermission('schedules.read'), async (c: any) => {
+  const allowed = await visibleEmployeeIds(c);
+  const employees = await prisma.employee.findMany({
+    where: allowed === null ? {} : { id: { in: allowed } },
+    include: {
+      user: { select: { id: true, fullName: true, email: true, role: true } },
+      team: { select: { id: true, name: true } },
+    },
+    orderBy: { employeeCode: 'asc' },
+  });
+  return c.json(employees);
 });
 
 // Get my schedule
@@ -279,7 +320,7 @@ schedulesRouter.post('/auto-populate-all', requirePermission('schedules.create')
 // ===================== CRUD =====================
 
 // Apply one shift to the filtered employees over a date range.
-schedulesRouter.post('/autofill', requirePermission('schedules.create'), async (c) => {
+schedulesRouter.post('/autofill', requireRole('ADMIN', 'MANAGER', 'TEAM_LEADER'), async (c) => {
   const { employeeIds, startDate, endDate, shiftType, startTime, endTime, workDays, daysOff } =
     await c.req.json();
 
@@ -287,6 +328,12 @@ schedulesRouter.post('/autofill', requirePermission('schedules.create'), async (
     ? employeeIds.map(Number).filter((id) => Number.isInteger(id) && id > 0)
     : [];
   if (ids.length === 0) return c.json({ error: 'Select at least one employee' }, 400);
+
+  const allowed = await visibleEmployeeIds(c);
+  const scopedIds = allowed === null ? ids : ids.filter((id) => allowed.includes(id));
+  if (scopedIds.length === 0) {
+    return c.json({ error: 'You can only schedule employees in your team' }, 403);
+  }
   if (!startDate || !endDate) return c.json({ error: 'startDate and endDate are required' }, 400);
 
   const start = new Date(`${startDate}T00:00:00.000Z`);
@@ -342,7 +389,7 @@ schedulesRouter.post('/autofill', requirePermission('schedules.create'), async (
   );
 
   const employees = await prisma.employee.findMany({
-    where: { id: { in: ids } },
+    where: { id: { in: scopedIds } },
     select: { id: true },
   });
   if (employees.length === 0) return c.json({ error: 'No matching employees' }, 404);
@@ -425,7 +472,7 @@ schedulesRouter.post('/autofill', requirePermission('schedules.create'), async (
 });
 
 // Bulk import of schedule cells (CSV import).
-schedulesRouter.post('/import', requirePermission('schedules.create'), async (c: any) => {
+schedulesRouter.post('/import', requireRole('ADMIN', 'MANAGER', 'TEAM_LEADER'), async (c: any) => {
   const { rows } = await c.req.json();
   if (!Array.isArray(rows) || rows.length === 0) {
     return c.json({ error: 'No schedule rows to import' }, 400);
@@ -433,6 +480,8 @@ schedulesRouter.post('/import', requirePermission('schedules.create'), async (c:
   if (rows.length > 2000) {
     return c.json({ error: 'Too many rows (max 2000)' }, 400);
   }
+
+  const allowed = await visibleEmployeeIds(c);
 
   const SHIFT_TYPES = ['MORNING', 'AFTERNOON', 'NIGHT', 'CUSTOM'] as const;
   type ShiftTypeValue = (typeof SHIFT_TYPES)[number];
@@ -492,11 +541,17 @@ schedulesRouter.post('/import', requirePermission('schedules.create'), async (c:
     return c.json({ error: 'No valid schedule rows found' }, 400);
   }
 
+  const scopedEntries =
+    allowed === null ? entries : entries.filter((entry) => allowed.includes(entry.employeeId));
+  if (scopedEntries.length === 0) {
+    return c.json({ error: 'You can only import schedules for your team' }, 403);
+  }
+
   let applied = 0;
   let cleared = 0;
 
   await prisma.$transaction(
-    entries.map((entry) => {
+    scopedEntries.map((entry) => {
       if (entry.clear) {
         cleared++;
         return prisma.schedule.deleteMany({
@@ -528,8 +583,13 @@ schedulesRouter.post('/import', requirePermission('schedules.create'), async (c:
 });
 
 // Create schedule
-schedulesRouter.post('/', requirePermission('schedules.create'), async (c) => {
+schedulesRouter.post('/', requireRole('ADMIN', 'MANAGER', 'TEAM_LEADER'), async (c) => {
   const data = await c.req.json();
+
+  const allowed = await visibleEmployeeIds(c);
+  if (allowed !== null && !allowed.includes(Number(data.employeeId))) {
+    return c.json({ error: 'You can only schedule employees in your team' }, 403);
+  }
 
   const schedule = await prisma.schedule.create({
     data: {
@@ -555,12 +615,17 @@ schedulesRouter.post('/', requirePermission('schedules.create'), async (c) => {
 });
 
 // Update schedule
-schedulesRouter.put('/:id', requirePermission('schedules.update'), async (c) => {
+schedulesRouter.put('/:id', requireRole('ADMIN', 'MANAGER', 'TEAM_LEADER'), async (c) => {
   const id = parseInt(c.req.param('id'));
   const data = await c.req.json();
 
   const old = await prisma.schedule.findUnique({ where: { id } });
   if (!old) return c.json({ error: 'Schedule not found' }, 404);
+
+  const allowed = await visibleEmployeeIds(c);
+  if (allowed !== null && !allowed.includes(old.employeeId)) {
+    return c.json({ error: 'You can only edit schedules for your team' }, 403);
+  }
 
   const schedule = await prisma.schedule.update({
     where: { id },
@@ -585,11 +650,16 @@ schedulesRouter.put('/:id', requirePermission('schedules.update'), async (c) => 
 });
 
 // Delete schedule
-schedulesRouter.delete('/:id', requirePermission('schedules.delete'), async (c) => {
+schedulesRouter.delete('/:id', requireRole('ADMIN', 'MANAGER', 'TEAM_LEADER'), async (c) => {
   const id = parseInt(c.req.param('id'));
 
   const old = await prisma.schedule.findUnique({ where: { id } });
   if (!old) return c.json({ error: 'Schedule not found' }, 404);
+
+  const allowed = await visibleEmployeeIds(c);
+  if (allowed !== null && !allowed.includes(old.employeeId)) {
+    return c.json({ error: 'You can only delete schedules for your team' }, 403);
+  }
 
   await prisma.schedule.delete({ where: { id } });
   await auditLog((c as any).user.userId, 'DELETE', 'schedule', id, old, null);

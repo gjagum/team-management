@@ -14,12 +14,24 @@ export default function Teams() {
   const [showMembersModal, setShowMembersModal] = useState(false);
   const [memberTeam, setMemberTeam] = useState<Team | null>(null);
   const [selectedMemberIds, setSelectedMemberIds] = useState<number[]>([]);
+  const [memberSearch, setMemberSearch] = useState('');
   const [formData, setFormData] = useState({
     name: '',
     description: '',
     teamLeaderId: '' as string,
     alternateApproverId: '' as string,
   });
+
+  // Which team each employee already leads / alternates for.
+  const assigned = React.useMemo(() => {
+    const leader = new Map<number, string>();
+    const alternate = new Map<number, string>();
+    teams.forEach((team) => {
+      if (team.teamLeaderId) leader.set(team.teamLeaderId, team.name);
+      if (team.alternateApproverId) alternate.set(team.alternateApproverId, team.name);
+    });
+    return { leader, alternate };
+  }, [teams]);
 
   useEffect(() => {
     fetchTeams();
@@ -95,6 +107,7 @@ export default function Teams() {
   const handleManageMembers = (team: Team) => {
     setMemberTeam(team);
     setSelectedMemberIds(team.members.map((m) => m.id));
+    setMemberSearch('');
     setShowMembersModal(true);
   };
 
@@ -104,6 +117,7 @@ export default function Teams() {
       await api.post(`/teams/${memberTeam.id}/members`, { employeeIds: selectedMemberIds });
       setShowMembersModal(false);
       setMemberTeam(null);
+      setMemberSearch('');
       fetchTeams();
       fetchEmployees();
     } catch (error: any) {
@@ -116,6 +130,14 @@ export default function Teams() {
       prev.includes(employeeId) ? prev.filter((id) => id !== employeeId) : [...prev, employeeId]
     );
   };
+
+  const memberTerm = memberSearch.trim().toLowerCase();
+  const filteredMembers = employees.filter(
+    (emp) =>
+      !memberTerm ||
+      emp.user.fullName.toLowerCase().includes(memberTerm) ||
+      emp.employeeCode.toLowerCase().includes(memberTerm),
+  );
 
   if (loading) {
     return (
@@ -283,11 +305,16 @@ export default function Teams() {
                   className="w-full border border-zinc-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-violet-700 focus:border-violet-700 outline-none"
                 >
                   <option value="">None</option>
-                  {employees.map((emp) => (
-                    <option key={emp.id} value={emp.id}>
-                      {emp.user.fullName} ({emp.employeeCode})
-                    </option>
-                  ))}
+                  {employees.map((emp) => {
+                    const leads = assigned.leader.get(emp.id);
+                    const isCurrent = editingTeam?.teamLeaderId === emp.id;
+                    return (
+                      <option key={emp.id} value={emp.id}>
+                        {emp.user.fullName} ({emp.employeeCode})
+                        {leads && !isCurrent ? ` — leads ${leads}` : ''}
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
               <div>
@@ -298,11 +325,16 @@ export default function Teams() {
                   className="w-full border border-zinc-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-violet-700 focus:border-violet-700 outline-none"
                 >
                   <option value="">None</option>
-                  {employees.map((emp) => (
-                    <option key={emp.id} value={emp.id}>
-                      {emp.user.fullName} ({emp.employeeCode})
-                    </option>
-                  ))}
+                  {employees.map((emp) => {
+                    const alternateFor = assigned.alternate.get(emp.id);
+                    const isCurrent = editingTeam?.alternateApproverId === emp.id;
+                    return (
+                      <option key={emp.id} value={emp.id}>
+                        {emp.user.fullName} ({emp.employeeCode})
+                        {alternateFor && !isCurrent ? ` — alternate for ${alternateFor}` : ''}
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
               <div className="flex justify-end gap-3 pt-2">
@@ -336,11 +368,25 @@ export default function Teams() {
               <h2 className="text-lg font-bold text-zinc-900">Manage Members - {memberTeam.name}</h2>
               <p className="text-sm text-zinc-500">Select employees to assign to this team</p>
             </div>
+            <div className="px-6 pt-4">
+              <div className="flex items-center gap-2 bg-zinc-100 rounded-lg px-3 py-2">
+                <span className="material-symbols-outlined text-zinc-400 text-lg">search</span>
+                <input
+                  type="search"
+                  value={memberSearch}
+                  onChange={(e) => setMemberSearch(e.target.value)}
+                  placeholder="Search by name"
+                  className="bg-transparent border-none focus:ring-0 focus:outline-none text-sm w-full placeholder:text-zinc-400"
+                />
+              </div>
+            </div>
             <div className="p-6 max-h-80 overflow-y-auto space-y-2">
-              {employees.length === 0 ? (
-                <p className="text-sm text-zinc-400 text-center py-4">No employees available</p>
+              {filteredMembers.length === 0 ? (
+                <p className="text-sm text-zinc-400 text-center py-4">
+                  {employees.length === 0 ? 'No employees available' : 'No employees match your search'}
+                </p>
               ) : (
-                employees.map((emp) => (
+                filteredMembers.map((emp) => (
                   <label
                     key={emp.id}
                     className={`flex items-center gap-3 p-3 rounded-lg cursor-pointer transition-colors ${
@@ -356,7 +402,10 @@ export default function Teams() {
                     <div>
                       <p className="text-sm font-medium text-zinc-800">{emp.user.fullName}</p>
                       <p className="text-xs text-zinc-500">
-                        {emp.employeeCode} · {emp.department || 'No dept'} · {emp.position || 'No position'}
+                        {emp.employeeCode} · Dept: {emp.department || '—'} · {emp.position || 'No position'}
+                      </p>
+                      <p className="text-[11px] text-zinc-400">
+                        Team: {emp.team?.name || 'None'}
                       </p>
                     </div>
                     {memberTeam.teamLeaderId === emp.id && (
@@ -376,6 +425,7 @@ export default function Teams() {
                   onClick={() => {
                     setShowMembersModal(false);
                     setMemberTeam(null);
+                    setMemberSearch('');
                   }}
                   className="px-4 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-100 rounded-lg transition-colors"
                 >

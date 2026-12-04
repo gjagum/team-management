@@ -135,6 +135,106 @@ function parseCsv(text: string): string[][] {
   return rows.filter((r) => r.some((cell) => cell.trim() !== ''));
 }
 
+/** 7-column (Mon–Sun) month calendar used for the Employee view. */
+function EmployeeScheduleCalendar({
+  monthDate,
+  schedules,
+  offSet,
+  onPrev,
+  onNext,
+}: {
+  monthDate: Date;
+  schedules: Schedule[];
+  offSet: Set<number>;
+  onPrev: () => void;
+  onNext: () => void;
+}) {
+  const year = monthDate.getFullYear();
+  const month = monthDate.getMonth();
+  const firstOfMonth = new Date(year, month, 1);
+  const offset = (firstOfMonth.getDay() + 6) % 7; // Monday = 0
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const rows = Math.max(5, Math.ceil((offset + daysInMonth) / 7));
+  const cells = Array.from(
+    { length: rows * 7 },
+    (_, i) => new Date(year, month, 1 - offset + i),
+  );
+  const todayKey = formatDateKey(new Date());
+  const monthLabel = monthDate.toLocaleString('en-US', { month: 'long', year: 'numeric' });
+
+  return (
+    <div className="p-4">
+      <div className="flex items-center justify-between px-1 pb-3">
+        <button type="button" onClick={onPrev} className="p-2 hover:bg-zinc-100 rounded-lg transition-colors">
+          <span className="material-symbols-outlined text-zinc-600">chevron_left</span>
+        </button>
+        <h2 className="text-lg font-black text-on-surface tracking-tight">{monthLabel}</h2>
+        <button type="button" onClick={onNext} className="p-2 hover:bg-zinc-100 rounded-lg transition-colors">
+          <span className="material-symbols-outlined text-zinc-600">chevron_right</span>
+        </button>
+      </div>
+
+      <div className="grid grid-cols-7 gap-1">
+        {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((day) => (
+          <div
+            key={day}
+            className="py-1 text-center text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em]"
+          >
+            {day}
+          </div>
+        ))}
+
+        {cells.map((date) => {
+          const key = formatDateKey(date);
+          const inMonth = date.getMonth() === month;
+          const schedule = schedules.find((entry) => entry.date.startsWith(key));
+          const isOff = offSet.has(date.getDay());
+          const isToday = key === todayKey;
+
+          return (
+            <div
+              key={key}
+              className={`min-h-[74px] rounded-lg border p-2 ${
+                inMonth ? 'bg-white border-zinc-200' : 'bg-zinc-50/60 border-zinc-100'
+              } ${isOff && inMonth ? 'bg-zinc-50' : ''} ${
+                isToday ? 'ring-2 ring-primary/30 border-primary/30' : ''
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <span
+                  className={`text-[11px] font-bold ${
+                    inMonth ? 'text-zinc-700' : 'text-zinc-300'
+                  }`}
+                >
+                  {date.getDate()}
+                </span>
+                {isToday && (
+                  <span className="text-[8px] font-black uppercase tracking-wider text-primary">Today</span>
+                )}
+              </div>
+
+              <div className="mt-1.5">
+                {schedule ? (
+                  <span
+                    className={`inline-block rounded-md border px-1.5 py-0.5 text-[9px] font-semibold whitespace-nowrap ${
+                      SHIFT_STYLES[schedule.shiftType] ?? ''
+                    }`}
+                    title={`${schedule.startTime}–${schedule.endTime}`}
+                  >
+                    {SHIFT_PRESETS[schedule.shiftType]?.label ?? schedule.shiftType}
+                  </span>
+                ) : inMonth && isOff ? (
+                  <span className="text-[9px] font-bold uppercase tracking-wider text-zinc-300">Off</span>
+                ) : null}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export default function Schedules() {
   const { user } = useAuth();
   const { showNotification } = useNotification();
@@ -147,7 +247,8 @@ export default function Schedules() {
 
   // Filters
   const [teamFilter, setTeamFilter] = useState('ALL');
-  const [nameFilter, setNameFilter] = useState('');
+  const [nameFilters, setNameFilters] = useState<number[]>([]);
+  const [nameMenuOpen, setNameMenuOpen] = useState(false);
   const [startDate, setStartDate] = useState(() =>
     formatDateKey(new Date(now.getFullYear(), now.getMonth(), 1)),
   );
@@ -177,12 +278,16 @@ export default function Schedules() {
   const [saving, setSaving] = useState(false);
 
   const isAdmin = user?.role === 'ADMIN';
+  const isEmployee = user?.role === 'EMPLOYEE';
+  const canEdit =
+    user?.role === 'ADMIN' || user?.role === 'MANAGER' || user?.role === 'TEAM_LEADER';
   const todayKey = formatDateKey(new Date());
 
   const loadEmployees = useCallback(async () => {
     try {
-      if (isAdmin) {
-        const res = await api.get<Employee[]>('/employees');
+      if (canEdit) {
+        // Scoped by the API: everyone for admins, own team(s) for managers.
+        const res = await api.get<Employee[]>('/schedules/employees');
         setEmployees(res.data);
       } else {
         const res = await api.get<Employee>('/employees/me').catch(() => null);
@@ -191,7 +296,7 @@ export default function Schedules() {
     } catch (error) {
       console.error('Failed to fetch employees:', error);
     }
-  }, [isAdmin]);
+  }, [canEdit]);
 
   const loadSchedules = useCallback(async () => {
     setLoading(true);
@@ -254,6 +359,21 @@ export default function Schedules() {
     [dates, customWorkDays, offSet],
   );
 
+  const employeeMonth = useMemo(() => {
+    const parsed = new Date(`${startDate}T00:00:00`);
+    if (Number.isNaN(parsed.getTime())) {
+      const now = new Date();
+      return new Date(now.getFullYear(), now.getMonth(), 1);
+    }
+    return new Date(parsed.getFullYear(), parsed.getMonth(), 1);
+  }, [startDate]);
+
+  const shiftMonth = (delta: number) => {
+    const target = new Date(employeeMonth.getFullYear(), employeeMonth.getMonth() + delta, 1);
+    setStartDate(formatDateKey(target));
+    setEndDate(formatDateKey(new Date(target.getFullYear(), target.getMonth() + 1, 0)));
+  };
+
   const teamOptions = useMemo(() => {
     const map = new Map<number, string>();
     employees.forEach((employee) => {
@@ -264,18 +384,34 @@ export default function Schedules() {
 
   const hasUnassigned = useMemo(() => employees.some((e) => !e.team), [employees]);
 
-  const visibleEmployees = useMemo(() => {
-    const term = nameFilter.trim().toLowerCase();
+  const teamScopedEmployees = useMemo(() => {
     return employees.filter((employee) => {
-      if (teamFilter === 'NONE') {
-        if (employee.team) return false;
-      } else if (teamFilter !== 'ALL') {
-        if (employee.team?.id !== Number(teamFilter)) return false;
-      }
-      if (term && !employee.user.fullName.toLowerCase().includes(term)) return false;
-      return true;
+      if (teamFilter === 'NONE') return !employee.team;
+      if (teamFilter === 'ALL') return true;
+      return employee.team?.id === Number(teamFilter);
     });
-  }, [employees, teamFilter, nameFilter]);
+  }, [employees, teamFilter]);
+
+  const visibleEmployees = useMemo(
+    () =>
+      teamScopedEmployees.filter(
+        (employee) => nameFilters.length === 0 || nameFilters.includes(employee.id),
+      ),
+    [teamScopedEmployees, nameFilters],
+  );
+
+  // Drop selections that no longer match the team filter.
+  useEffect(() => {
+    setNameFilters((prev) =>
+      prev.filter((id) => teamScopedEmployees.some((employee) => employee.id === id)),
+    );
+  }, [teamScopedEmployees]);
+
+  const toggleNameFilter = (id: number) => {
+    setNameFilters((prev) =>
+      prev.includes(id) ? prev.filter((value) => value !== id) : [...prev, id],
+    );
+  };
 
   const getScheduleForCell = (employeeId: number, date: string) =>
     schedules.find((s) => s.employeeId === employeeId && s.date.startsWith(date));
@@ -374,7 +510,8 @@ export default function Schedules() {
     }
   };
 
-  const handleAutofill = async () => {    if (!isAdmin || !autofillType) return;
+  const handleAutofill = async () => {
+    if (!canEdit || !autofillType) return;
     if (visibleEmployees.length === 0 || workingDates.length === 0) return;
 
     const preset = SHIFT_PRESETS[autofillType];
@@ -560,19 +697,45 @@ export default function Schedules() {
     }
   };
 
+  const standardShiftLegend = (
+    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+      <span className="text-[9px] font-black text-zinc-700 uppercase tracking-[0.12em]">
+        Standard Shifts:
+      </span>
+      {[
+        { type: 'MORNING', label: 'Morning: 6 AM - 2 PM' },
+        { type: 'AFTERNOON', label: 'Afternoon: 2 PM - 10 PM' },
+        { type: 'NIGHT', label: 'Night: 10 PM - 6 AM' },
+      ].map(({ type, label }) => (
+        <span
+          key={type}
+          className={`rounded-md border px-1.5 py-1 text-[9px] font-semibold whitespace-nowrap ${SHIFT_STYLES[type]}`}
+        >
+          {label}
+        </span>
+      ))}
+    </div>
+  );
+
   return (
     <div className="space-y-6">
       {/* Header */}
       <div>
         <h1 className="text-4xl md:text-5xl font-black text-on-surface tracking-tighter">Schedules</h1>
         <p className="text-zinc-500 mt-1 whitespace-nowrap">
-          Manage shifts and workforce allocation across the organization.
+          {isAdmin
+            ? 'Manage shifts and workforce allocation across the organization.'
+            : canEdit
+              ? 'Manage shifts of your team.'
+              : 'View your schedule and shift assignment.'}
         </p>
       </div>
 
       {/* Filters */}
       <div className="bg-surface-container-lowest editorial-shadow rounded-xl p-4">
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className={`grid grid-cols-1 gap-3 ${isEmployee ? 'md:grid-cols-2' : 'md:grid-cols-2 lg:grid-cols-4'}`}>
+          {!isEmployee && (
+            <>
           <div className="space-y-1.5">
             <label className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] block">Team</label>
             <select
@@ -587,16 +750,57 @@ export default function Schedules() {
               {hasUnassigned && <option value="NONE">No team</option>}
             </select>
           </div>
-          <div className="space-y-1.5">
+          <div className="space-y-1.5 relative">
             <label className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] block">Name</label>
-            <input
-              type="search"
-              value={nameFilter}
-              onChange={(e) => setNameFilter(e.target.value)}
-              placeholder="Search by name"
-              className="w-full bg-zinc-50 border-none rounded-lg text-sm font-bold py-2 px-3 focus:ring-1 focus:ring-primary placeholder:font-medium placeholder:text-zinc-400"
-            />
+            <button
+              type="button"
+              onClick={() => setNameMenuOpen((open) => !open)}
+              className="w-full bg-zinc-50 border-none rounded-lg text-sm font-bold py-2 px-3 focus:ring-1 focus:ring-primary flex items-center justify-between gap-2"
+            >
+              <span className="truncate">
+                {nameFilters.length === 0
+                  ? 'All employees'
+                  : nameFilters.length === 1
+                    ? employees.find((employee) => employee.id === nameFilters[0])?.user.fullName ?? '1 selected'
+                    : `${nameFilters.length} selected`}
+              </span>
+              <span className="material-symbols-outlined text-zinc-400 text-base">expand_more</span>
+            </button>
+
+            {nameMenuOpen && (
+              <>
+                <div className="fixed inset-0 z-20" onClick={() => setNameMenuOpen(false)} />
+                <div className="absolute z-30 mt-1 w-full max-h-60 overflow-y-auto bg-white rounded-lg shadow-xl border border-zinc-200 p-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setNameFilters([])}
+                    className="w-full text-left px-2 py-1.5 rounded text-[10px] font-bold uppercase tracking-wider text-zinc-500 hover:bg-zinc-50"
+                  >
+                    All employees
+                  </button>
+                  {teamScopedEmployees.map((employee) => (
+                    <label
+                      key={employee.id}
+                      className="flex items-center gap-2 px-2 py-1.5 rounded hover:bg-zinc-50 cursor-pointer text-sm"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={nameFilters.includes(employee.id)}
+                        onChange={() => toggleNameFilter(employee.id)}
+                        className="rounded border-zinc-300 text-primary focus:ring-primary"
+                      />
+                      <span className="truncate">{employee.user.fullName}</span>
+                    </label>
+                  ))}
+                  {teamScopedEmployees.length === 0 && (
+                    <p className="px-2 py-2 text-xs text-zinc-400">No employees</p>
+                  )}
+                </div>
+              </>
+            )}
           </div>
+            </>
+          )}
           <div className="space-y-1.5">
             <label className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] block">Start Date</label>
             <input
@@ -617,7 +821,7 @@ export default function Schedules() {
           </div>
         </div>
 
-        {isAdmin && (
+        {canEdit && (
           <div className="mt-4 pt-4 border-t border-zinc-100 flex flex-wrap items-start gap-3">
             <div className="space-y-1.5">
               <label className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] block">
@@ -743,34 +947,39 @@ export default function Schedules() {
         )}
       </div>
 
-      {isAdmin && (
-        <div className="flex items-center justify-end gap-2">
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".csv,text/csv"
-            className="hidden"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (file) void handleImportFile(file);
-            }}
-          />
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            disabled={importing}
-            className="btn-toolbar bg-violet-500 hover:bg-violet-600 text-white shadow-lg shadow-violet-500/20 disabled:opacity-50"
-          >
-            {importing ? 'Importing…' : 'Import CSV'}
-          </button>
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            className="btn-toolbar bg-violet-800 hover:bg-violet-900 text-white shadow-lg shadow-violet-900/20"
-          >
-            Export CSV
-          </button>
+      {canEdit ? (
+        <div className="flex items-center justify-between gap-3">
+          {standardShiftLegend}
+          <div className="flex items-center gap-2 shrink-0">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".csv,text/csv"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void handleImportFile(file);
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={importing}
+              className="btn-toolbar bg-violet-500 hover:bg-violet-600 text-white shadow-lg shadow-violet-500/20 disabled:opacity-50"
+            >
+              {importing ? 'Importing…' : 'Import CSV'}
+            </button>
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className="btn-toolbar bg-violet-800 hover:bg-violet-900 text-white shadow-lg shadow-violet-900/20"
+            >
+              Export CSV
+            </button>
+          </div>
         </div>
+      ) : (
+        standardShiftLegend
       )}
 
       {/* Schedule grid */}
@@ -780,12 +989,20 @@ export default function Schedules() {
             <div className="flex items-center justify-center h-40">
               <span className="material-symbols-outlined animate-spin text-primary text-3xl">progress_activity</span>
             </div>
+          ) : isEmployee ? (
+            <EmployeeScheduleCalendar
+              monthDate={employeeMonth}
+              schedules={schedules}
+              offSet={offSet}
+              onPrev={() => shiftMonth(-1)}
+              onNext={() => shiftMonth(1)}
+            />
           ) : (
             <table className="w-full border-collapse">
               <thead>
                 <tr className="bg-zinc-50">
-                  <th className={th}>Team</th>
-                  <th className={th}>Name</th>
+                  {!isEmployee && <th className={th}>Team</th>}
+                  {!isEmployee && <th className={th}>Name</th>}
                   {dates.map((d) => {
                     const key = formatDateKey(d);
                     const isToday = key === todayKey;
@@ -812,10 +1029,14 @@ export default function Schedules() {
               <tbody className="divide-y divide-zinc-100">
                 {visibleEmployees.map((employee) => (
                   <tr key={employee.id} className="hover:bg-zinc-50/50">
-                    <td className={`${td} whitespace-nowrap`}>{employee.team?.name || '—'}</td>
-                    <td className={`${td} font-bold text-on-surface whitespace-nowrap`}>
-                      {employee.user.fullName}
-                    </td>
+                    {!isEmployee && (
+                      <td className={`${td} whitespace-nowrap`}>{employee.team?.name || '-'}</td>
+                    )}
+                    {!isEmployee && (
+                      <td className={`${td} font-bold text-on-surface whitespace-nowrap`}>
+                        {employee.user.fullName}
+                      </td>
+                    )}
                     {dates.map((d) => {
                       const dateKey = formatDateKey(d);
                       const schedule = getScheduleForCell(employee.id, dateKey);
@@ -828,7 +1049,7 @@ export default function Schedules() {
                             isOff ? 'bg-zinc-50' : isToday ? 'bg-primary/5' : ''
                           }`}
                         >
-                          {isAdmin ? (
+                          {canEdit ? (
                             <select
                               value={schedule?.shiftType ?? ''}
                               onChange={(e) =>
@@ -875,14 +1096,14 @@ export default function Schedules() {
                 ))}
                 {visibleEmployees.length === 0 && (
                   <tr>
-                    <td colSpan={dates.length + 2} className="px-6 py-10 text-center text-zinc-400 font-medium">
+                    <td colSpan={dates.length + (isEmployee ? 0 : 2)} className="px-6 py-10 text-center text-zinc-400 font-medium">
                       No employees found for these filters.
                     </td>
                   </tr>
                 )}
                 {dates.length === 0 && (
                   <tr>
-                    <td colSpan={2} className="px-6 py-10 text-center text-zinc-400 font-medium">
+                    <td colSpan={isEmployee ? 1 : 2} className="px-6 py-10 text-center text-zinc-400 font-medium">
                       Choose a valid start and end date to view schedules.
                     </td>
                   </tr>
