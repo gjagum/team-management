@@ -157,10 +157,10 @@ export default function Layout() {
   const quoteBanner = (
     <div className="bg-[#F7E6CA]/50 border border-[#F7E6CA] rounded-xl px-4 py-2 flex items-center gap-3">
       <div className="shrink-0">
-        <p className="text-[9px] font-bold text-[#6e4696] tracking-[0.12em] whitespace-nowrap">
+        <p className="text-[9px] font-bold text-[#6e4696] uppercase whitespace-nowrap">
           Quote of the Day
         </p>
-        <p className="text-[10px] font-semibold text-[#6e4696] leading-tight">
+        <p className="text-[10px] font-semibold text-on-surface leading-tight">
           {quote?.category ?? ''}
         </p>
       </div>
@@ -182,7 +182,7 @@ export default function Layout() {
           ) : null}
         </div>
         {quote?.application ? (
-          <p className="text-[10px] italic text-[#6e4696]/80 truncate">
+          <p className="text-[10px] italic text-on-surface truncate">
             {quote.application}
           </p>
         ) : null}
@@ -212,8 +212,8 @@ export default function Layout() {
             />
           </div>
 
-          {/* Quote of the Day, inline with the logo */}
-          <div className="hidden md:block flex-1 min-w-0">{quoteBanner}</div>
+          {/* Quote of the Day, inline with the logo on wide screens */}
+          <div className="hidden xl:block flex-1 min-w-0">{quoteBanner}</div>
 
           {/* Right side controls */}
           <div className="flex items-center gap-4 shrink-0 ml-auto md:ml-0">
@@ -235,8 +235,15 @@ export default function Layout() {
                 </span>
               </Link>
             )}
-            <div className="h-8 w-8 rounded-full overflow-hidden bg-primary flex items-center justify-center text-white text-sm font-bold">
-              {user?.fullName?.charAt(0).toUpperCase() || "U"}
+            <div className="hidden md:flex items-center bg-zinc-100 rounded-full px-3 py-1.5 gap-2 w-40 lg:w-56">
+              <span className="material-symbols-outlined text-zinc-500 text-sm">
+                search
+              </span>
+              <input
+                className="bg-transparent border-none focus:ring-0 focus:outline-none text-sm w-full placeholder:text-zinc-400"
+                placeholder="Search..."
+                type="text"
+              />
             </div>
           </div>
         </div>
@@ -327,8 +334,8 @@ export default function Layout() {
       {/* Main Content */}
       <div className="lg:pl-64 pt-[88px] min-h-screen">
         <main className="max-w-[1200px] mx-auto p-6 lg:p-8">
-          {/* Mobile-only quote banner (the header shows it from md up) */}
-          <div className="md:hidden mb-6">{quoteBanner}</div>
+          {/* Quote banner for narrower screens (the header shows it from xl up) */}
+          <div className="xl:hidden mb-6">{quoteBanner}</div>
           <Outlet />
         </main>
       </div>
