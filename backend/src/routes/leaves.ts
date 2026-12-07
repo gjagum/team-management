@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import {
   authMiddleware,
   requirePermission,
+  requireRole,
   auditLog,
 } from "../middleware/auth.ts";
 import { prisma } from "../db.ts";
@@ -19,6 +20,37 @@ leavesRouter.use("/*", authMiddleware);
 // Helper: get employee record from the authenticated user's ID
 async function getEmployeeByUserId(userId: number) {
   return prisma.employee.findUnique({ where: { userId } });
+}
+
+/**
+ * Employees whose leave records the caller may see/act on.
+ *   ADMIN                  -> null (everyone)
+ *   MANAGER / TEAM_LEADER  -> own record + members of teams they lead/alternate
+ *   EMPLOYEE               -> only themselves
+ */
+async function visibleEmployeeIds(c: any): Promise<number[] | null> {
+  const { userId, role } = c.user;
+  if (role === "ADMIN") return null;
+
+  const me = await prisma.employee.findUnique({ where: { userId } });
+  if (!me) return [];
+
+  if (role === "MANAGER" || role === "TEAM_LEADER") {
+    const teams = await prisma.team.findMany({
+      where: { OR: [{ teamLeaderId: me.id }, { alternateApproverId: me.id }] },
+      select: { id: true },
+    });
+    const teamIds = teams.map((team) => team.id);
+    const members = teamIds.length
+      ? await prisma.employee.findMany({
+          where: { teamId: { in: teamIds } },
+          select: { id: true },
+        })
+      : [];
+    return [...new Set([me.id, ...members.map((member) => member.id)])];
+  }
+
+  return [me.id];
 }
 
 // Helper: compute accrued leave balance using incremental approach (Earn as you work)
@@ -120,6 +152,31 @@ leavesRouter.get("/", requirePermission("leaves.read"), async (c) => {
     orderBy: { createdAt: "desc" },
   });
   return c.json(leaves);
+});
+
+// Scoped leave applications used by Company/Team Leave monitoring.
+leavesRouter.get("/applications", requirePermission("leaves.read"), async (c) => {
+  const allowed = await visibleEmployeeIds(c);
+
+  const applications = await prisma.leaveRequest.findMany({
+    where: allowed === null ? {} : { employeeId: { in: allowed } },
+    include: {
+      employee: {
+        include: {
+          user: { select: { id: true, fullName: true, email: true } },
+          team: { select: { id: true, name: true } },
+        },
+      },
+      approver: {
+        include: {
+          user: { select: { id: true, fullName: true } },
+        },
+      },
+    },
+    orderBy: { createdAt: "desc" },
+  });
+
+  return c.json(applications);
 });
 
 leavesRouter.get(
@@ -395,34 +452,16 @@ leavesRouter.patch(
     });
     if (!oldLeave) return c.json({ error: "Leave request not found" }, 404);
 
-    // Team-based approval check: TEAM_LEADER can only approve their team members
-    if (c.user!.role === "TEAM_LEADER") {
-      const ledTeam = await prisma.team.findFirst({
-        where: {
-          OR: [
-            { teamLeaderId: employee.id },
-            { alternateApproverId: employee.id },
-          ],
-        },
-        select: { id: true, teamLeaderId: true, alternateApproverId: true },
-      });
-      if (!ledTeam) {
-        return c.json(
-          {
-            error: "You can only approve leave requests from your team members",
-          },
-          403,
-        );
-      }
-      const requestor = oldLeave.employee;
-      if (!requestor.teamId || requestor.teamId !== ledTeam.id) {
-        return c.json(
-          {
-            error: "You can only approve leave requests from your team members",
-          },
-          403,
-        );
-      }
+    // Admins can review anyone; managers/team leaders only their teams.
+    const allowed = await visibleEmployeeIds(c);
+    if (allowed !== null && !allowed.includes(oldLeave.employeeId)) {
+      return c.json(
+        { error: "You can only review leave requests from your team members" },
+        403,
+      );
+    }
+    if (oldLeave.status !== "PENDING") {
+      return c.json({ error: "Only pending leave requests can be reviewed" }, 400);
     }
 
     const leave = await prisma.leaveRequest.update({
@@ -461,22 +500,32 @@ leavesRouter.patch(
   },
 );
 
-leavesRouter.delete("/:id", requirePermission("leaves.delete"), async (c) => {
-  const id = parseInt(c.req.param("id"));
+leavesRouter.delete(
+  "/:id",
+  requireRole("ADMIN", "MANAGER", "TEAM_LEADER", "EMPLOYEE"),
+  async (c) => {
+    const id = parseInt(c.req.param("id"));
 
-  const oldLeave = await prisma.leaveRequest.findUnique({ where: { id } });
-  if (!oldLeave) return c.json({ error: "Leave request not found" }, 404);
+    const oldLeave = await prisma.leaveRequest.findUnique({ where: { id } });
+    if (!oldLeave) return c.json({ error: "Leave request not found" }, 404);
 
-  if (oldLeave.status === "PENDING") {
+    const allowed = await visibleEmployeeIds(c);
+    if (allowed !== null && !allowed.includes(oldLeave.employeeId)) {
+      return c.json({ error: "You can only cancel leave requests for your team" }, 403);
+    }
+    if (oldLeave.status !== "PENDING") {
+      return c.json({ error: "Only pending leave requests can be cancelled" }, 400);
+    }
+
     await prisma.leaveRequest.update({
       where: { id },
       data: { status: "CANCELLED" },
     });
-  }
 
-  await auditLog(c.user!.userId, "CANCEL", "leave_request", id, oldLeave, null);
+    await auditLog(c.user!.userId, "CANCEL", "leave_request", id, oldLeave, null);
 
-  return c.json({ message: "Leave request cancelled" });
-});
+    return c.json({ message: "Leave request cancelled" });
+  },
+);
 
 export default leavesRouter;

@@ -8,7 +8,7 @@
     --foreground: 258 18% 12%;
     --card: 0 0% 100%;
     --card-foreground: 258 18% 12%;
-    --primary: 262 83% 58%;
+    --primary: 270 36% 43%;
     --primary-foreground: 0 0% 100%;
     --secondary: 258 8% 37%;
     --secondary-foreground: 0 0% 100%;
@@ -20,7 +20,7 @@
     --destructive-foreground: 0 0% 100%;
     --border: 260 18% 91%;
     --input: 260 18% 91%;
-    --ring: 262 83% 58%;
+    --ring: 270 36% 43%;
     --radius: 0.5rem;
   }
 }
@@ -51,7 +51,7 @@
   }
 
   ::selection {
-    background-color: rgba(124, 58, 237, 0.16);
+    background-color: rgba(110, 70, 150, 0.16);
   }
 }
 
@@ -66,7 +66,7 @@
     box-shadow: 0 4px 12px rgba(30, 22, 52, 0.04);
   }
   .primary-gradient {
-    background: linear-gradient(135deg, #8b5cf6 0%, #6d28d9 100%);
+    background: #6e4696;
   }
   .tracking-editorial {
     letter-spacing: 0.2em;

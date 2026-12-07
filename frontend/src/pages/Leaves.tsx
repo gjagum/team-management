@@ -19,6 +19,21 @@ const LEAVE_TYPE_LABEL: Record<string, string> = {
 
 const labelFor = (type: string) => LEAVE_TYPE_LABEL[String(type).toUpperCase()] || type;
 
+interface LeaveApplicationRow {
+  id: number;
+  employeeId: number;
+  leaveType: string;
+  startDate: string;
+  endDate: string;
+  days: number;
+  reason: string | null;
+  status: "PENDING" | "APPROVED" | "REJECTED" | "CANCELLED";
+  employee: {
+    user: { fullName: string; email?: string };
+    team?: { id: number; name: string } | null;
+  };
+}
+
 export default function Leaves() {
   const { showNotification } = useNotification();
   const location = useLocation();
@@ -32,7 +47,15 @@ export default function Leaves() {
   const [showModal, setShowModal] = useState(false);
   const [personalPage, setPersonalPage] = useState(1);
   const [companyPage, setCompanyPage] = useState(1);
+  const [applicationPage, setApplicationPage] = useState(1);
   const [teamFilter, setTeamFilter] = useState('ALL');
+  const [nameFilters, setNameFilters] = useState<number[]>([]);
+  const [nameMenuOpen, setNameMenuOpen] = useState(false);
+  const [nameSearch, setNameSearch] = useState('');
+  const [appStartDate, setAppStartDate] = useState('');
+  const [appEndDate, setAppEndDate] = useState('');
+  const [appStatus, setAppStatus] = useState<'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED'>('PENDING');
+  const [applications, setApplications] = useState<LeaveApplicationRow[]>([]);
   const PAGE_SIZE = 10;
   const [formData, setFormData] = useState({
     leaveType: 'VACATION',
@@ -47,7 +70,6 @@ export default function Leaves() {
     : 'apply';
 
   const canMonitor = user?.role === 'ADMIN' || user?.role === 'MANAGER' || user?.role === 'TEAM_LEADER';
-  const canApprove = canMonitor;
 
   const fetchData = React.useCallback(async (signal?: AbortSignal) => {
     try {
@@ -78,12 +100,24 @@ export default function Leaves() {
     }
   }, [canMonitor]);
 
+  const fetchApplications = React.useCallback(async (signal?: AbortSignal) => {
+    if (!canMonitor) return;
+    try {
+      const res = await api.get<LeaveApplicationRow[]>('/leaves/applications', { signal });
+      setApplications(res.data);
+    } catch (error: any) {
+      if (error?.name === 'CanceledError' || error?.name === 'AbortError') return;
+      console.error('Failed to fetch leave applications:', error);
+    }
+  }, [canMonitor]);
+
   useEffect(() => {
     const controller = new AbortController();
     fetchData(controller.signal);
     fetchOverview(controller.signal);
+    fetchApplications(controller.signal);
     return () => controller.abort();
-  }, [fetchData, fetchOverview]);
+  }, [fetchData, fetchOverview, fetchApplications]);
 
   useEffect(() => {
     if ((location.state as { openNew?: boolean } | null)?.openNew) {
@@ -114,6 +148,7 @@ export default function Leaves() {
       showNotification(`Leave request ${status} successfully`, 'success');
       fetchData();
       fetchOverview();
+      fetchApplications();
     } catch (error: any) {
       showNotification(error.response?.data?.error || 'Failed to update leave request', 'error');
     }
@@ -125,36 +160,29 @@ export default function Leaves() {
       await api.delete(`/leaves/${id}`);
       showNotification('Leave request cancelled', 'success');
       fetchData();
+      fetchOverview();
+      fetchApplications();
     } catch (error: any) {
       showNotification(error.response?.data?.error || 'Failed to cancel leave request', 'error');
     }
   };
 
   const handleExport = () => {
-    const header = [
-      'Name',
-      'Date Hired',
-      'Email',
-      'Paid Vacation Leave - Total Allocation',
-      'Paid Vacation Leave - Used Days',
-      'Paid Sick Leave - Total Allocation',
-      'Paid Sick Leave - Used Days',
-    ];
-    const rows = overview.map((row) => [
+    const header = ['Team', 'Name', 'Type', 'Total Allocation', 'Used Days', 'Available Days'];
+    const rows = balanceRows.map((row) => [
+      row.team || '',
       row.name,
-      formatDate(row.hireDate),
-      row.email,
-      String(row.vacation.totalLeaves),
-      String(row.vacation.usedLeaves),
-      String(row.sick.totalLeaves),
-      String(row.sick.usedLeaves),
+      row.type,
+      row.total.toFixed(1),
+      row.used.toFixed(1),
+      row.available.toFixed(1),
     ]);
     const csv = [header, ...rows].map((r) => r.map((c) => (/[",\r\n]/.test(c) ? `"${c.replace(/"/g, '""')}"` : c)).join(',')).join('\r\n');
     const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `leave-allocations-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.download = `leave-balances-${new Date().toISOString().slice(0, 10)}.csv`;
     link.click();
     URL.revokeObjectURL(url);
   };
@@ -192,17 +220,113 @@ export default function Leaves() {
 
   const isAdmin = user?.role === 'ADMIN';
   const monitorTitle = isAdmin ? 'Company Leave' : 'Team Leave';
-  const monitorCaption = isAdmin ? 'Leave balances of all employees.' : 'Leave balances of your team.';
+  const monitorCaption = isAdmin
+    ? 'Pending leave applications and leave balances of all employees.'
+    : 'Pending leave applications and leave balances of your team.';
 
-  const teamNames = useMemo(
-    () => Array.from(new Set(overview.map((r) => r.team).filter((t): t is string => Boolean(t)))).sort(),
-    [overview],
+  const teamNames = useMemo(() => {
+    const names = new Set<string>();
+    overview.forEach((row) => {
+      if (row.team) names.add(row.team);
+    });
+    applications.forEach((app) => {
+      if (app.employee.team?.name) names.add(app.employee.team.name);
+    });
+    return [...names].sort();
+  }, [overview, applications]);
+
+  const hasUnassigned = useMemo(
+    () => overview.some((row) => !row.team) || applications.some((app) => !app.employee.team),
+    [overview, applications],
   );
-  const visibleOverview = useMemo(
-    () => (teamFilter === 'ALL' ? overview : overview.filter((r) => r.team === teamFilter)),
-    [overview, teamFilter],
+
+  const teamScopedOverview = useMemo(() => {
+    if (teamFilter === 'ALL') return overview;
+    if (teamFilter === 'NONE') return overview.filter((row) => !row.team);
+    return overview.filter((row) => row.team === teamFilter);
+  }, [overview, teamFilter]);
+
+  const nameOptions = useMemo(() => {
+    const map = new Map<number, string>();
+    teamScopedOverview.forEach((row) => map.set(row.employeeId, row.name));
+    applications.forEach((app) => {
+      const matchesTeam =
+        teamFilter === 'ALL' ||
+        (teamFilter === 'NONE' ? !app.employee.team : app.employee.team?.name === teamFilter);
+      if (matchesTeam && !map.has(app.employeeId)) {
+        map.set(app.employeeId, app.employee.user.fullName);
+      }
+    });
+    return [...map.entries()]
+      .map(([id, name]) => ({ id, name }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [teamScopedOverview, applications, teamFilter]);
+
+  // Drop name selections that no longer match the team filter.
+  useEffect(() => {
+    setNameFilters((prev) => prev.filter((id) => nameOptions.some((option) => option.id === id)));
+  }, [nameOptions]);
+
+  const filteredApplications = useMemo(() => {
+    return applications.filter((app) => {
+      if (appStatus !== 'ALL' && app.status !== appStatus) return false;
+      if (teamFilter === 'NONE') {
+        if (app.employee.team) return false;
+      } else if (teamFilter !== 'ALL') {
+        if (app.employee.team?.name !== teamFilter) return false;
+      }
+      if (nameFilters.length > 0 && !nameFilters.includes(app.employeeId)) return false;
+      if (appStartDate && app.endDate.slice(0, 10) < appStartDate) return false;
+      if (appEndDate && app.startDate.slice(0, 10) > appEndDate) return false;
+      return true;
+    });
+  }, [applications, appStatus, teamFilter, nameFilters, appStartDate, appEndDate]);
+
+  const pagedApplications = filteredApplications.slice(
+    (applicationPage - 1) * PAGE_SIZE,
+    applicationPage * PAGE_SIZE,
   );
-  const pagedOverview = visibleOverview.slice((companyPage - 1) * PAGE_SIZE, companyPage * PAGE_SIZE);
+
+  const balanceRows = useMemo(() => {
+    return teamScopedOverview
+      .filter((row) => nameFilters.length === 0 || nameFilters.includes(row.employeeId))
+      .flatMap((row) => [
+        {
+          key: `${row.employeeId}-VACATION`,
+          team: row.team,
+          name: row.name,
+          type: 'Paid Vacation Leave',
+          total: Number(row.vacation.totalLeaves),
+          used: Number(row.vacation.usedLeaves),
+          available: Number(row.vacation.availableLeaves),
+        },
+        {
+          key: `${row.employeeId}-SICK`,
+          team: row.team,
+          name: row.name,
+          type: 'Paid Sick Leave',
+          total: Number(row.sick.totalLeaves),
+          used: Number(row.sick.usedLeaves),
+          available: Number(row.sick.availableLeaves),
+        },
+      ]);
+  }, [teamScopedOverview, nameFilters]);
+
+  const pagedBalanceRows = balanceRows.slice((companyPage - 1) * PAGE_SIZE, companyPage * PAGE_SIZE);
+
+  useEffect(() => {
+    setApplicationPage(1);
+  }, [teamFilter, nameFilters, appStartDate, appEndDate, appStatus]);
+
+  useEffect(() => {
+    setCompanyPage(1);
+  }, [teamFilter, nameFilters]);
+
+  const toggleNameFilter = (id: number) => {
+    setNameFilters((prev) =>
+      prev.includes(id) ? prev.filter((value) => value !== id) : [...prev, id],
+    );
+  };
 
   if (loading) {
     return (
@@ -217,11 +341,11 @@ export default function Leaves() {
     return <Navigate to="/leaves" replace />;
   }
 
-  const th = 'px-6 py-5 text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] whitespace-nowrap';
-  const td = 'px-6 py-4 text-xs text-zinc-600 align-middle';
-  // Company Leave table is denser than the request list.
-  const mth = 'px-4 py-2 text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] whitespace-nowrap';
-  const mtd = 'px-4 py-2 text-xs text-zinc-600';
+  const th = 'px-4 py-2 text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] whitespace-nowrap';
+  const td = 'px-4 py-1.5 text-xs text-zinc-600 align-middle';
+  // Company/Team Leave tables are denser still.
+  const mth = 'px-3 py-1.5 text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] whitespace-nowrap';
+  const mtd = 'px-3 py-1 text-xs text-zinc-600';
   // Same footprint for the toolbar buttons; only the purple shade differs.
   const actionButton = 'btn-toolbar active:scale-95';
 
@@ -254,7 +378,7 @@ export default function Leaves() {
           <h1 className="text-4xl md:text-5xl font-black text-on-surface tracking-tighter">
             {view === 'monitor' ? monitorTitle : 'Personal Leave'}
           </h1>
-          <p className="text-zinc-500 mt-1 max-w-md">
+          <p className="text-zinc-500 mt-1 whitespace-nowrap">
             {view === 'monitor'
               ? monitorCaption
               : 'Leave application, balances and records.'}
@@ -302,7 +426,6 @@ export default function Leaves() {
                       <th className={th}>Duration</th>
                       <th className={th}>Reason</th>
                       <th className={th}>Status</th>
-                      {canApprove && <th className={`${th} text-right`}>Action</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-100">
@@ -320,45 +443,15 @@ export default function Leaves() {
                           {leave.reason || '—'}
                         </td>
                         <td className={td}>
-                          <span className={`px-3 py-1 text-[10px] font-bold uppercase tracking-wider rounded whitespace-nowrap ${getStatusColor(leave.status)}`}>
+                          <span className={`px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded whitespace-nowrap ${getStatusColor(leave.status)}`}>
                             {leave.status}
                           </span>
                         </td>
-                        {canApprove && (
-                          <td className={`${td} text-center whitespace-nowrap`}>
-                            <div className="flex items-center justify-center gap-2">
-                              {leave.status === 'PENDING' && (
-                                <>
-                                  <button
-                                    onClick={() => handleApproveReject(leave.id, 'approved')}
-                                    className="btn-action bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
-                                  >
-                                    Approve
-                                  </button>
-                                  <button
-                                    onClick={() => handleApproveReject(leave.id, 'rejected')}
-                                    className="btn-action bg-red-50 text-red-600 hover:bg-red-100"
-                                  >
-                                    Reject
-                                  </button>
-                                </>
-                              )}
-                              {leave.status === 'PENDING' && leave.employeeId === user?.employee?.id && (
-                                <button
-                                  onClick={() => handleCancel(leave.id)}
-                                  className="btn-action bg-zinc-100 text-zinc-600 hover:bg-zinc-200"
-                                >
-                                  Cancel
-                                </button>
-                              )}
-                            </div>
-                          </td>
-                        )}
                       </tr>
                     ))}
                     {myLeaves.length === 0 && (
                       <tr>
-                        <td colSpan={canApprove ? 7 : 6} className="px-6 py-12 text-center text-zinc-400 font-medium">
+                        <td colSpan={6} className="px-6 py-8 text-center text-zinc-400 font-medium">
                           No leave requests yet.
                         </td>
                       </tr>
@@ -377,19 +470,21 @@ export default function Leaves() {
       )}
 
       {view === 'monitor' && canMonitor && (
-        <div className="space-y-6">
-          <div className="flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3 pl-5">
-              {isAdmin && (
-                <label className="flex items-center gap-2">
-                  <span className="text-[10px] font-bold text-zinc-500 uppercase tracking-[0.2em]">Team</span>
+        <div className="space-y-8">
+          {/* Pending leave applications */}
+          <section className="space-y-4">
+            <h2 className="text-lg font-black text-on-surface tracking-tight">
+              Pending Leave Applications
+            </h2>
+
+            <div className="bg-surface-container-lowest editorial-shadow rounded-xl p-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3">
+                <div className="space-y-1.5">
+                  <label className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] block">Team</label>
                   <select
                     value={teamFilter}
-                    onChange={(e) => {
-                      setTeamFilter(e.target.value);
-                      setCompanyPage(1);
-                    }}
-                    className="px-3 py-1.5 bg-surface-container-low border-none rounded-lg text-xs font-medium focus:ring-1 focus:ring-primary focus:outline-none"
+                    onChange={(e) => setTeamFilter(e.target.value)}
+                    className="w-full bg-zinc-50 border-none rounded-lg text-sm font-bold py-2 px-3 focus:ring-1 focus:ring-primary cursor-pointer"
                   >
                     <option value="ALL">All teams</option>
                     {teamNames.map((name) => (
@@ -397,65 +492,261 @@ export default function Leaves() {
                         {name}
                       </option>
                     ))}
+                    {hasUnassigned && <option value="NONE">No team</option>}
                   </select>
-                </label>
-              )}
-              <p className="text-[11px] font-bold text-zinc-700 uppercase tracking-[0.15em]">
-                {isAdmin ? 'No. of Employees' : 'No. of Members'}: {visibleOverview.length}
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={handleExport}
-                className={`${actionButton} bg-violet-800 hover:bg-violet-900 text-white shadow-lg shadow-violet-900/20`}
-              >
-                Export CSV
-              </button>
-            </div>
-          </div>
+                </div>
 
-          <div className="bg-surface-container-low p-1 rounded-xl">
-            <div className="bg-surface-container-lowest editorial-shadow rounded-lg overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="bg-zinc-50">
-                    {isAdmin && <th className={mth} rowSpan={2}>Team</th>}
-                    <th className={mth} rowSpan={2}>Name</th>
-                    <th className={mth} rowSpan={2}>Date Hired</th>
-                    <th className={`${mth} text-center`} colSpan={2}>Paid Vacation Leave</th>
-                    <th className={`${mth} text-center`} colSpan={2}>Paid Sick Leave</th>
-                  </tr>
-                  <tr className="bg-zinc-50">
-                    <th className={`${mth} text-center`}>Total Allocation</th>
-                    <th className={`${mth} text-center`}>Used Days</th>
-                    <th className={`${mth} text-center`}>Total Allocation</th>
-                    <th className={`${mth} text-center`}>Used Days</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-zinc-100">
-                  {pagedOverview.map((row) => (
-                    <tr key={row.employeeId} className="hover:bg-zinc-50 transition-colors duration-200">
-                      {isAdmin && <td className={`${mtd} whitespace-nowrap`}>{row.team || '—'}</td>}
-                      <td className={`${mtd} font-bold text-on-surface whitespace-nowrap`}>{row.name}</td>
-                      <td className={`${mtd} whitespace-nowrap`}>{formatDate(row.hireDate)}</td>
-                      <td className={`${mtd} text-center`}>{Number(row.vacation.totalLeaves).toFixed(1)}</td>
-                      <td className={`${mtd} text-center`}>{Number(row.vacation.usedLeaves).toFixed(1)}</td>
-                      <td className={`${mtd} text-center`}>{Number(row.sick.totalLeaves).toFixed(1)}</td>
-                      <td className={`${mtd} text-center`}>{Number(row.sick.usedLeaves).toFixed(1)}</td>
-                    </tr>
-                  ))}
-                  {overview.length === 0 && (
-                    <tr>
-                      <td colSpan={isAdmin ? 7 : 6} className="px-6 py-8 text-center text-zinc-400 font-medium">
-                        {isAdmin ? 'No employees yet.' : 'No employees are assigned to your team yet.'}
-                      </td>
-                    </tr>
+                <div className="space-y-1.5 relative">
+                  <label className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] block">Name</label>
+                  <button
+                    type="button"
+                    onClick={() => setNameMenuOpen((open) => !open)}
+                    className="w-full bg-zinc-50 border-none rounded-lg text-sm font-bold py-2 px-3 focus:ring-1 focus:ring-primary flex items-center justify-between gap-2"
+                  >
+                    <span className="truncate">
+                      {nameFilters.length === 0
+                        ? 'All employees'
+                        : nameFilters.length === 1
+                          ? nameOptions.find((option) => option.id === nameFilters[0])?.name ?? '1 selected'
+                          : `${nameFilters.length} selected`}
+                    </span>
+                    <span className="material-symbols-outlined text-zinc-400 text-base">expand_more</span>
+                  </button>
+
+                  {nameMenuOpen && (
+                    <>
+                      <div className="fixed inset-0 z-20" onClick={() => { setNameMenuOpen(false); setNameSearch(''); }} />
+                      <div className="absolute z-30 mt-1 w-full max-h-60 overflow-y-auto bg-white rounded-lg shadow-xl border border-zinc-200 p-1.5">
+                        <div className="px-1 pb-1.5">
+                          <div className="flex items-center gap-1.5 bg-zinc-100 rounded-md px-2 py-1.5">
+                            <span className="material-symbols-outlined text-zinc-400 text-sm">search</span>
+                            <input
+                              type="search"
+                              value={nameSearch}
+                              onChange={(e) => setNameSearch(e.target.value)}
+                              placeholder="Type a name"
+                              className="bg-transparent border-none focus:ring-0 focus:outline-none text-xs w-full placeholder:text-zinc-400"
+                            />
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setNameFilters([])}
+                          className="w-full text-left px-2 py-1.5 rounded text-[10px] font-bold uppercase tracking-wider text-zinc-500 hover:bg-zinc-50"
+                        >
+                          All employees
+                        </button>
+                        {nameOptions
+                          .filter((option) =>
+                            option.name.toLowerCase().includes(nameSearch.trim().toLowerCase()),
+                          )
+                          .map((option) => (
+                          <label
+                            key={option.id}
+                            className="flex items-center gap-2 px-2 py-1.5 rounded hover:bg-zinc-50 cursor-pointer text-sm"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={nameFilters.includes(option.id)}
+                              onChange={() => toggleNameFilter(option.id)}
+                              className="rounded border-zinc-300 text-primary focus:ring-primary"
+                            />
+                            <span className="truncate">{option.name}</span>
+                          </label>
+                        ))}
+                        {nameOptions.filter((option) =>
+                          option.name.toLowerCase().includes(nameSearch.trim().toLowerCase()),
+                        ).length === 0 && (
+                          <p className="px-2 py-2 text-xs text-zinc-400">No employees match</p>
+                        )}
+                      </div>
+                    </>
                   )}
-                </tbody>
-              </table>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] block">Start Date</label>
+                  <input
+                    type="date"
+                    value={appStartDate}
+                    onChange={(e) => setAppStartDate(e.target.value)}
+                    className="w-full bg-zinc-50 border-none rounded-lg text-sm font-bold py-2 px-3 focus:ring-1 focus:ring-primary"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] block">End Date</label>
+                  <input
+                    type="date"
+                    value={appEndDate}
+                    onChange={(e) => setAppEndDate(e.target.value)}
+                    className="w-full bg-zinc-50 border-none rounded-lg text-sm font-bold py-2 px-3 focus:ring-1 focus:ring-primary"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] block">Status</label>
+                  <select
+                    value={appStatus}
+                    onChange={(e) => setAppStatus(e.target.value as typeof appStatus)}
+                    className="w-full bg-zinc-50 border-none rounded-lg text-sm font-bold py-2 px-3 focus:ring-1 focus:ring-primary cursor-pointer"
+                  >
+                    <option value="PENDING">Pending</option>
+                    <option value="APPROVED">Approved</option>
+                    <option value="REJECTED">Rejected</option>
+                    <option value="CANCELLED">Cancelled</option>
+                    <option value="ALL">All statuses</option>
+                  </select>
+                </div>
+              </div>
             </div>
-            <Pagination page={companyPage} pageSize={PAGE_SIZE} total={visibleOverview.length} onPageChange={setCompanyPage} />
-          </div>
+
+            <div className="bg-surface-container-low p-1 rounded-xl">
+              <div className="bg-surface-container-lowest editorial-shadow rounded-lg overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-zinc-50">
+                      <th className={mth}>Team</th>
+                      <th className={mth}>Name</th>
+                      <th className={mth}>Type</th>
+                      <th className={mth}>Start Date</th>
+                      <th className={mth}>End Date</th>
+                      <th className={`${mth} text-center`}>Duration</th>
+                      <th className={mth}>Reason</th>
+                      <th className={mth}>Status</th>
+                      <th className={`${mth} text-center`}>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-100">
+                    {pagedApplications.map((app) => (
+                      <tr key={app.id} className="hover:bg-zinc-50 transition-colors duration-200">
+                        <td className={`${mtd} whitespace-nowrap`}>{app.employee.team?.name || '—'}</td>
+                        <td className={`${mtd} font-bold text-on-surface whitespace-nowrap`}>
+                          {app.employee.user.fullName}
+                        </td>
+                        <td className={`${mtd} whitespace-nowrap`}>{labelFor(app.leaveType)}</td>
+                        <td className={`${mtd} whitespace-nowrap`}>{formatDate(app.startDate)}</td>
+                        <td className={`${mtd} whitespace-nowrap`}>{formatDate(app.endDate)}</td>
+                        <td className={`${mtd} text-center`}>{Number(app.days).toFixed(1)}</td>
+                        <td className={`${mtd} max-w-[14rem] truncate`} title={app.reason || ''}>
+                          {app.reason || '—'}
+                        </td>
+                        <td className={mtd}>
+                          <span
+                            className={`px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded whitespace-nowrap ${getStatusColor(
+                              app.status,
+                            )}`}
+                          >
+                            {app.status}
+                          </span>
+                        </td>
+                        <td className={`${mtd} text-center whitespace-nowrap`}>
+                          {app.status === 'PENDING' ? (
+                            <div className="flex items-center justify-center gap-1.5">
+                              <button
+                                onClick={() => handleApproveReject(app.id, 'approved')}
+                                className="inline-flex items-center justify-center px-3 py-1 text-[10px] font-bold uppercase tracking-wider rounded bg-emerald-50 text-emerald-700 hover:bg-emerald-100 whitespace-nowrap transition-colors"
+                              >
+                                Approve
+                              </button>
+                              <button
+                                onClick={() => handleApproveReject(app.id, 'rejected')}
+                                className="inline-flex items-center justify-center px-3 py-1 text-[10px] font-bold uppercase tracking-wider rounded bg-red-50 text-red-600 hover:bg-red-100 whitespace-nowrap transition-colors"
+                              >
+                                Reject
+                              </button>
+                              <button
+                                onClick={() => handleCancel(app.id)}
+                                className="inline-flex items-center justify-center px-3 py-1 text-[10px] font-bold uppercase tracking-wider rounded bg-zinc-100 text-zinc-600 hover:bg-zinc-200 whitespace-nowrap transition-colors"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-zinc-300">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                    {filteredApplications.length === 0 && (
+                      <tr>
+                        <td colSpan={9} className="px-6 py-6 text-center text-zinc-400 font-medium">
+                          No leave applications match these filters.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              <Pagination
+                page={applicationPage}
+                pageSize={PAGE_SIZE}
+                total={filteredApplications.length}
+                onPageChange={setApplicationPage}
+              />
+            </div>
+          </section>
+
+          {/* Leave balances */}
+          <section className="space-y-4">
+            <div className="flex items-center justify-between gap-4">
+              <h2 className="text-lg font-black text-on-surface tracking-tight">
+                {isAdmin ? 'Company Leave Balances' : 'Team Leave Balances'}
+              </h2>
+              <div className="flex items-center gap-3">
+                <p className="text-[11px] font-bold text-zinc-700 uppercase tracking-[0.15em]">
+                  {isAdmin ? 'No. of Employees' : 'No. of Members'}:{' '}
+                  {new Set(balanceRows.map((row) => row.name)).size}
+                </p>
+                <button
+                  onClick={handleExport}
+                  className={`${actionButton} bg-violet-800 hover:bg-violet-900 text-white shadow-lg shadow-violet-900/20`}
+                >
+                  Export CSV
+                </button>
+              </div>
+            </div>
+
+            <div className="bg-surface-container-low p-1 rounded-xl">
+              <div className="bg-surface-container-lowest editorial-shadow rounded-lg overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-zinc-50">
+                      <th className={mth}>Team</th>
+                      <th className={mth}>Name</th>
+                      <th className={mth}>Type</th>
+                      <th className={`${mth} text-center`}>Total Allocation</th>
+                      <th className={`${mth} text-center`}>Used Days</th>
+                      <th className={`${mth} text-center`}>Available Days</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-100">
+                    {pagedBalanceRows.map((row) => (
+                      <tr key={row.key} className="hover:bg-zinc-50 transition-colors duration-200">
+                        <td className={`${mtd} whitespace-nowrap`}>{row.team || '—'}</td>
+                        <td className={`${mtd} font-bold text-on-surface whitespace-nowrap`}>{row.name}</td>
+                        <td className={`${mtd} whitespace-nowrap`}>{row.type}</td>
+                        <td className={`${mtd} text-center`}>{row.total.toFixed(1)}</td>
+                        <td className={`${mtd} text-center`}>{row.used.toFixed(1)}</td>
+                        <td className={`${mtd} text-center`}>{row.available.toFixed(1)}</td>
+                      </tr>
+                    ))}
+                    {balanceRows.length === 0 && (
+                      <tr>
+                        <td colSpan={6} className="px-6 py-6 text-center text-zinc-400 font-medium">
+                          No leave balances match these filters.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              <Pagination
+                page={companyPage}
+                pageSize={PAGE_SIZE}
+                total={balanceRows.length}
+                onPageChange={setCompanyPage}
+              />
+            </div>
+          </section>
         </div>
       )}
 
