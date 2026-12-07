@@ -84,17 +84,6 @@ export default function Overtime() {
     }
   };
 
-  const handleCancel = async (id: number) => {
-    if (!confirm('Are you sure you want to cancel this overtime record?')) return;
-    try {
-      await api.delete(`/overtime/${id}`);
-      showNotification('Overtime record cancelled', 'success');
-      fetchData();
-    } catch (error: any) {
-      showNotification(error.response?.data?.error || 'Failed to cancel overtime record', 'error');
-    }
-  };
-
   const teamNames = useMemo(
     () =>
       Array.from(
@@ -288,7 +277,6 @@ export default function Overtime() {
                     <th className={th}>Reason</th>
                     <th className={th}>Hours</th>
                     <th className={th}>Status</th>
-                    <th className={`${th} text-center`}>Action</th>
                   </>
                 )}
               </tr>
@@ -347,23 +335,13 @@ export default function Overtime() {
                           {record.status}
                         </span>
                       </td>
-                      <td className={`${td} text-center whitespace-nowrap`}>
-                        {record.status === 'PENDING' && (
-                          <button
-                            onClick={() => handleCancel(record.id)}
-                            className="btn-action bg-zinc-100 text-zinc-600 hover:bg-zinc-200"
-                          >
-                            Cancel
-                          </button>
-                        )}
-                      </td>
                     </>
                   )}
                 </tr>
               ))}
               {visibleRecords.length === 0 && (
                 <tr>
-                  <td colSpan={isCompanyView ? 9 : 5} className="px-6 py-10 text-center text-zinc-400 font-medium">
+                  <td colSpan={isCompanyView ? 9 : 4} className="px-6 py-10 text-center text-zinc-400 font-medium">
                     No overtime records yet.
                   </td>
                 </tr>

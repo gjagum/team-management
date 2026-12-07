@@ -17,12 +17,22 @@ export default function Layout() {
   const location = useLocation();
   const navigate = useNavigate();
   const [sidebarOpen, setSidebarOpen] = React.useState(false);
-  const [quote, setQuote] = React.useState<{ text: string; author: string } | null>(null);
+  const [quote, setQuote] = React.useState<{
+    text: string;
+    author: string;
+    category?: string;
+    application?: string;
+  } | null>(null);
 
   React.useEffect(() => {
     let cancelled = false;
     api
-      .get<{ text: string; author: string }>("/quotes/daily")
+      .get<{
+        text: string;
+        author: string;
+        category?: string;
+        application?: string;
+      }>("/quotes/daily")
       .then((res) => {
         if (!cancelled) setQuote(res.data);
       })
@@ -144,12 +154,48 @@ export default function Layout() {
       (item.href !== "/" && location.pathname.startsWith(item.href)),
   );
 
+  const quoteBanner = (
+    <div className="bg-[#F7E6CA]/50 border border-[#F7E6CA] rounded-xl px-4 py-2 flex items-center gap-3">
+      <div className="shrink-0">
+        <p className="text-[9px] font-bold text-[#6e4696] tracking-[0.12em] whitespace-nowrap">
+          Quote of the Day
+        </p>
+        <p className="text-[10px] font-semibold text-[#6e4696] leading-tight">
+          {quote?.category ?? ''}
+        </p>
+      </div>
+
+      <div className="h-9 w-px shrink-0 bg-[#6e4696]/30" />
+
+      <div className="flex-1 min-w-0">
+        <div className="flex items-baseline gap-1 min-w-0">
+          <p
+            className="text-sm font-bold text-[#6e4696] tracking-tight truncate"
+            title={quote?.text ?? 'A small update today saves a big correction later.'}
+          >
+            &ldquo;{quote?.text ?? 'A small update today saves a big correction later.'}&rdquo;
+          </p>
+          {quote?.author ? (
+            <span className="text-xs font-medium text-[#6e4696] whitespace-nowrap">
+              &mdash; {quote.author}
+            </span>
+          ) : null}
+        </div>
+        {quote?.application ? (
+          <p className="text-[10px] italic text-[#6e4696]/80 truncate">
+            {quote.application}
+          </p>
+        ) : null}
+      </div>
+    </div>
+  );
+
   return (
     <div className="min-h-screen bg-surface">
       {/* Top App Bar */}
       <header className="fixed top-0 w-full z-50 bg-white/80 backdrop-blur-md">
-        <div className="flex justify-between items-center px-8 h-16 w-full">
-          <div className="flex items-center gap-8">
+        <div className="flex items-center gap-5 px-6 h-[88px] w-full">
+          <div className="flex items-center gap-4 shrink-0">
             {/* Mobile menu toggle */}
             <button
               onClick={() => setSidebarOpen(!sidebarOpen)}
@@ -162,24 +208,16 @@ export default function Layout() {
             <img
               src="/omnitask-logo.png"
               alt="OMNITASK"
-              className="h-8 w-auto"
+              className="h-10 w-auto"
             />
-            {/* Search bar */}
-            <div className="hidden md:flex items-center bg-zinc-100 rounded-full px-4 py-1.5 gap-2">
-              <span className="material-symbols-outlined text-zinc-500 text-sm">
-                search
-              </span>
-              <input
-                className="bg-transparent border-none focus:ring-0 focus:outline-none text-sm w-64 placeholder:text-zinc-400"
-                placeholder="Search..."
-                type="text"
-              />
-            </div>
           </div>
 
+          {/* Quote of the Day, inline with the logo */}
+          <div className="hidden md:block flex-1 min-w-0">{quoteBanner}</div>
+
           {/* Right side controls */}
-          <div className="flex items-center gap-4">
-            <span className="hidden md:inline whitespace-nowrap text-[11px] font-bold text-zinc-700 tracking-wide">
+          <div className="flex items-center gap-4 shrink-0 ml-auto md:ml-0">
+            <span className="hidden xl:inline whitespace-nowrap text-[11px] font-bold text-zinc-700 tracking-wide">
               {todayLabel()}
             </span>
             <button className="p-2 hover:bg-zinc-100 transition-colors duration-200 rounded-full">
@@ -215,23 +253,12 @@ export default function Layout() {
 
       {/* Side Navigation */}
       <aside
-        className={`fixed left-0 top-0 h-full w-64 bg-zinc-50 flex-col py-8 px-4 gap-4 pt-24 lg:pt-28 z-40 transform transition-transform duration-300 overflow-hidden lg:translate-x-0 ${
+        className={`fixed left-0 top-0 h-full w-64 bg-zinc-50 flex-col px-4 pb-6 gap-3 pt-[112px] lg:pt-[120px] z-40 transform transition-transform duration-300 overflow-hidden lg:translate-x-0 ${
           sidebarOpen
             ? "translate-x-0 flex"
             : "-translate-x-full lg:flex hidden lg:block"
         }`}
       >
-        <div className="px-4 mb-4 shrink-0">
-          <div className="inline-block max-w-full">
-            <h2 className="text-lg font-black text-violet-700 uppercase tracking-widest">
-              Workday Hub
-            </h2>
-            <p className="mt-1 w-full text-center text-[10px] text-zinc-500 font-bold uppercase tracking-[0.18em]">
-              Time, Leave &amp; Teams
-            </p>
-          </div>
-        </div>
-
         <nav className="flex flex-1 min-h-0 flex-col gap-1 overflow-y-auto pr-1">
           {filteredNavigation.map((item) => {
             const isActive =
@@ -298,20 +325,10 @@ export default function Layout() {
       </aside>
 
       {/* Main Content */}
-      <div className="lg:pl-64 pt-16 min-h-screen">
+      <div className="lg:pl-64 pt-[88px] min-h-screen">
         <main className="max-w-[1200px] mx-auto p-6 lg:p-8">
-          {/* Quote of the Day (changes daily, same for everyone) */}
-          <div className="bg-primary/5 border border-primary/15 rounded-xl px-6 py-4 mb-6">
-            <p className="text-[9px] font-bold text-primary/70 uppercase tracking-[0.2em] mb-1">
-              Quote of the Day
-            </p>
-            <p className="font-bold text-primary tracking-tight">
-              &ldquo;{quote?.text ?? 'A small update today saves a big correction later.'}&rdquo;
-              {quote?.author ? (
-                <span className="font-medium text-primary/80"> &mdash; {quote.author}</span>
-              ) : null}
-            </p>
-          </div>
+          {/* Mobile-only quote banner (the header shows it from md up) */}
+          <div className="md:hidden mb-6">{quoteBanner}</div>
           <Outlet />
         </main>
       </div>
