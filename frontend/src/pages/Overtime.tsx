@@ -258,7 +258,7 @@ export default function Overtime() {
       <div className={`grid grid-cols-1 gap-4 ${isCompanyView ? 'md:grid-cols-2 xl:grid-cols-4' : 'md:grid-cols-3'}`}>
         {isCompanyView &&
           statCard(
-            'No. of Employees with Overtime',
+            user?.role === 'ADMIN' ? 'No. of Employees with Overtime' : 'No. of Members with Overtime',
             `${employeesWithOvertime} / ${scopedEmployees.length}`,
             'border-emerald-200',
             'With OT / Total',
