@@ -23,8 +23,15 @@ export default function Overtime() {
   const [showModal, setShowModal] = useState(false);
   const [page, setPage] = useState(1);
   const [teamFilter, setTeamFilter] = useState('ALL');
+  const [nameFilters, setNameFilters] = useState<number[]>([]);
+  const [nameMenuOpen, setNameMenuOpen] = useState(false);
+  const [nameSearch, setNameSearch] = useState('');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED'>('ALL');
+  const [scopeEmployees, setScopeEmployees] = useState<
+    { id: number; team?: { id: number; name: string } | null }[]
+  >([]);
   const [formData, setFormData] = useState({ date: '', startTime: '', endTime: '', description: '' });
 
   const isCompanyView = location.pathname.replace(/\/+$/, '').endsWith('/overtime/company');
@@ -34,6 +41,13 @@ export default function Overtime() {
       const url = isCompanyView ? '/overtime' : '/overtime/my-records';
       const response = await api.get<OvertimeRecord[]>(url);
       setRecords(response.data);
+
+      if (isCompanyView) {
+        const employees = await api.get<
+          { id: number; team?: { id: number; name: string } | null }[]
+        >('/overtime/employees');
+        setScopeEmployees(employees.data);
+      }
     } catch (error) {
       console.error('Failed to fetch overtime records:', error);
       showNotification('Failed to load overtime records', 'error');
@@ -94,17 +108,44 @@ export default function Overtime() {
 
   const visibleRecords = useMemo(() => {
     return records.filter((r) => {
-      if (isCompanyView && teamFilter !== 'ALL' && r.employee?.team?.name !== teamFilter) return false;
+      if (isCompanyView) {
+        if (teamFilter !== 'ALL' && r.employee?.team?.name !== teamFilter) return false;
+        if (nameFilters.length > 0 && !nameFilters.includes(r.employeeId)) return false;
+        if (statusFilter !== 'ALL' && r.status !== statusFilter) return false;
+      }
       const day = r.date.slice(0, 10);
       if (fromDate && day < fromDate) return false;
       if (toDate && day > toDate) return false;
       return true;
     });
-  }, [records, isCompanyView, teamFilter, fromDate, toDate]);
+  }, [records, isCompanyView, teamFilter, nameFilters, statusFilter, fromDate, toDate]);
+
+  const nameOptions = useMemo(() => {
+    const map = new Map<number, string>();
+    records.forEach((record) => {
+      if (!isCompanyView) return;
+      if (teamFilter !== 'ALL' && record.employee?.team?.name !== teamFilter) return;
+      map.set(record.employeeId, record.employee?.user.fullName ?? `Employee ${record.employeeId}`);
+    });
+    return [...map.entries()]
+      .map(([id, name]) => ({ id, name }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [records, isCompanyView, teamFilter]);
+
+  // Drop name selections that no longer match the team filter.
+  useEffect(() => {
+    setNameFilters((prev) => prev.filter((id) => nameOptions.some((option) => option.id === id)));
+  }, [nameOptions]);
+
+  const toggleNameFilter = (id: number) => {
+    setNameFilters((prev) =>
+      prev.includes(id) ? prev.filter((value) => value !== id) : [...prev, id],
+    );
+  };
 
   useEffect(() => {
     setPage(1);
-  }, [teamFilter, fromDate, toDate, isCompanyView]);
+  }, [teamFilter, nameFilters, statusFilter, fromDate, toDate, isCompanyView]);
 
   const paged = visibleRecords.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
@@ -112,6 +153,22 @@ export default function Overtime() {
     .filter((r) => r.status === 'APPROVED')
     .reduce((acc, curr) => acc + Number(curr.hours), 0);
   const pendingCount = visibleRecords.filter((r) => r.status === 'PENDING').length;
+
+  // Employees in the current Team/Name scope (used by the "with overtime" card).
+  const scopedEmployees = useMemo(
+    () =>
+      scopeEmployees.filter((employee) => {
+        if (teamFilter !== 'ALL' && employee.team?.name !== teamFilter) return false;
+        if (nameFilters.length > 0 && !nameFilters.includes(employee.id)) return false;
+        return true;
+      }),
+    [scopeEmployees, teamFilter, nameFilters],
+  );
+
+  const employeesWithOvertime = useMemo(() => {
+    const idsWithRecords = new Set(visibleRecords.map((record) => record.employeeId));
+    return scopedEmployees.filter((employee) => idsWithRecords.has(employee.id)).length;
+  }, [scopedEmployees, visibleRecords]);
 
   const handleExport = () => {
     const header = isCompanyView
@@ -198,24 +255,31 @@ export default function Overtime() {
 
 
       {/* Stat Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div className={`grid grid-cols-1 gap-4 ${isCompanyView ? 'md:grid-cols-2 xl:grid-cols-4' : 'md:grid-cols-3'}`}>
         {statCard('Approved Hours', approvedHours.toFixed(1), 'border-primary/20', 'Validated')}
         {isCompanyView
           ? statCard('Pending Overtime Requests', String(pendingCount), 'border-amber-200', 'Awaiting')
           : statCard('Pending Review', String(pendingCount), 'border-amber-200', 'Awaiting')}
         {statCard('Total Records', String(visibleRecords.length), 'border-zinc-200', 'Logged')}
+        {isCompanyView &&
+          statCard(
+            'No. of Employees with Overtime',
+            `${employeesWithOvertime} / ${scopedEmployees.length}`,
+            'border-emerald-200',
+            'With OT / Total',
+          )}
       </div>
 
       {/* Filters + export, directly above the list */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3">
+      <div className="bg-surface-container-lowest editorial-shadow rounded-xl p-4">
+        <div className={`grid grid-cols-1 gap-3 ${isCompanyView ? 'md:grid-cols-2 lg:grid-cols-5' : 'md:grid-cols-2'}`}>
           {isCompanyView && (
-            <label className="flex items-center gap-2">
-              <span className="text-[10px] font-bold text-zinc-500 uppercase tracking-[0.2em]">Team</span>
+            <div className="space-y-1.5">
+              <label className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] block">Team</label>
               <select
                 value={teamFilter}
                 onChange={(e) => setTeamFilter(e.target.value)}
-                className="px-3 py-1.5 bg-surface-container-low border-none rounded-lg text-xs font-medium focus:ring-1 focus:ring-primary focus:outline-none"
+                className="w-full bg-zinc-50 border-none rounded-lg text-sm font-bold py-2 px-3 focus:ring-1 focus:ring-primary cursor-pointer"
               >
                 <option value="ALL">All teams</option>
                 {teamNames.map((name) => (
@@ -224,27 +288,123 @@ export default function Overtime() {
                   </option>
                 ))}
               </select>
-            </label>
+            </div>
           )}
-          <label className="flex items-center gap-2">
-            <span className="text-[10px] font-bold text-zinc-500 uppercase tracking-[0.2em]">From</span>
+
+          {isCompanyView && (
+            <div className="space-y-1.5 relative">
+              <label className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] block">Name</label>
+              <button
+                type="button"
+                onClick={() => setNameMenuOpen((open) => !open)}
+                className="w-full bg-zinc-50 border-none rounded-lg text-sm font-bold py-2 px-3 focus:ring-1 focus:ring-primary flex items-center justify-between gap-2"
+              >
+                <span className="truncate">
+                  {nameFilters.length === 0
+                    ? 'All employees'
+                    : nameFilters.length === 1
+                      ? nameOptions.find((option) => option.id === nameFilters[0])?.name ?? '1 selected'
+                      : `${nameFilters.length} selected`}
+                </span>
+                <span className="material-symbols-outlined text-zinc-400 text-base">expand_more</span>
+              </button>
+
+              {nameMenuOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-20"
+                    onClick={() => {
+                      setNameMenuOpen(false);
+                      setNameSearch('');
+                    }}
+                  />
+                  <div className="absolute z-30 mt-1 w-full max-h-60 overflow-y-auto bg-white rounded-lg shadow-xl border border-zinc-200 p-1.5">
+                    <div className="px-1 pb-1.5">
+                      <div className="flex items-center gap-1.5 bg-zinc-100 rounded-md px-2 py-1.5">
+                        <span className="material-symbols-outlined text-zinc-400 text-sm">search</span>
+                        <input
+                          type="search"
+                          value={nameSearch}
+                          onChange={(e) => setNameSearch(e.target.value)}
+                          placeholder="Type a name"
+                          className="bg-transparent border-none focus:ring-0 focus:outline-none text-xs w-full placeholder:text-zinc-400"
+                        />
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setNameFilters([])}
+                      className="w-full text-left px-2 py-1.5 rounded text-[10px] font-bold uppercase tracking-wider text-zinc-500 hover:bg-zinc-50"
+                    >
+                      All employees
+                    </button>
+                    {nameOptions
+                      .filter((option) =>
+                        option.name.toLowerCase().includes(nameSearch.trim().toLowerCase()),
+                      )
+                      .map((option) => (
+                        <label
+                          key={option.id}
+                          className="flex items-center gap-2 px-2 py-1.5 rounded hover:bg-zinc-50 cursor-pointer text-sm"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={nameFilters.includes(option.id)}
+                            onChange={() => toggleNameFilter(option.id)}
+                            className="rounded border-zinc-300 text-primary focus:ring-primary"
+                          />
+                          <span className="truncate">{option.name}</span>
+                        </label>
+                      ))}
+                    {nameOptions.filter((option) =>
+                      option.name.toLowerCase().includes(nameSearch.trim().toLowerCase()),
+                    ).length === 0 && (
+                      <p className="px-2 py-2 text-xs text-zinc-400">No employees match</p>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          <div className="space-y-1.5">
+            <label className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] block">From</label>
             <input
               type="date"
               value={fromDate}
               onChange={(e) => setFromDate(e.target.value)}
-              className="px-3 py-1.5 bg-surface-container-low border-none rounded-lg text-xs font-medium focus:ring-1 focus:ring-primary focus:outline-none"
+              className="w-full bg-zinc-50 border-none rounded-lg text-sm font-bold py-2 px-3 focus:ring-1 focus:ring-primary"
             />
-          </label>
-          <label className="flex items-center gap-2">
-            <span className="text-[10px] font-bold text-zinc-500 uppercase tracking-[0.2em]">To</span>
+          </div>
+          <div className="space-y-1.5">
+            <label className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] block">To</label>
             <input
               type="date"
               value={toDate}
               onChange={(e) => setToDate(e.target.value)}
-              className="px-3 py-1.5 bg-surface-container-low border-none rounded-lg text-xs font-medium focus:ring-1 focus:ring-primary focus:outline-none"
+              className="w-full bg-zinc-50 border-none rounded-lg text-sm font-bold py-2 px-3 focus:ring-1 focus:ring-primary"
             />
-          </label>
+          </div>
+          {isCompanyView && (
+            <div className="space-y-1.5">
+              <label className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] block">Status</label>
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
+                className="w-full bg-zinc-50 border-none rounded-lg text-sm font-bold py-2 px-3 focus:ring-1 focus:ring-primary cursor-pointer"
+              >
+                <option value="ALL">All statuses</option>
+                <option value="PENDING">Pending</option>
+                <option value="APPROVED">Approved</option>
+                <option value="REJECTED">Rejected</option>
+                <option value="CANCELLED">Cancelled</option>
+              </select>
+            </div>
+          )}
         </div>
+      </div>
+
+      <div className="flex justify-end">
         <button
           onClick={handleExport}
           className="btn-toolbar bg-violet-800 hover:bg-violet-900 text-white shadow-lg shadow-violet-900/20 active:scale-95"

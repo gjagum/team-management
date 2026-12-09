@@ -15,6 +15,50 @@ async function getEmployeeByUserId(userId: number) {
   return prisma.employee.findUnique({ where: { userId } });
 }
 
+// Employees in the caller's overtime scope
+// (admin: everyone, manager/team leader: self + team members, employee: self).
+overtimeRouter.get("/employees", requirePermission("overtime.read"), async (c) => {
+  const role = c.user!.role;
+  let where: any = {};
+
+  if (role === "ADMIN") {
+    where = {};
+  } else {
+    const me = await getEmployeeByUserId(c.user!.userId);
+    if (!me) return c.json([]);
+
+    if (role === "MANAGER" || role === "TEAM_LEADER") {
+      const teams = await prisma.team.findMany({
+        where: { OR: [{ teamLeaderId: me.id }, { alternateApproverId: me.id }] },
+        select: { id: true },
+      });
+      const teamIds = teams.map((team) => team.id);
+      const members = teamIds.length
+        ? await prisma.employee.findMany({
+            where: { teamId: { in: teamIds } },
+            select: { id: true },
+          })
+        : [];
+      const ids = [...new Set([me.id, ...members.map((member) => member.id)])];
+      where = { id: { in: ids } };
+    } else {
+      where = { id: me.id };
+    }
+  }
+
+  const employees = await prisma.employee.findMany({
+    where,
+    select: {
+      id: true,
+      user: { select: { fullName: true } },
+      team: { select: { id: true, name: true } },
+    },
+    orderBy: { employeeCode: "asc" },
+  });
+
+  return c.json(employees);
+});
+
 overtimeRouter.get("/", requirePermission("overtime.read"), async (c) => {
   const employee = await getEmployeeByUserId(c.user!.userId);
   const role = c.user!.role;
