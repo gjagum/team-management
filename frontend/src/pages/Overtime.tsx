@@ -256,11 +256,6 @@ export default function Overtime() {
 
       {/* Stat Cards */}
       <div className={`grid grid-cols-1 gap-4 ${isCompanyView ? 'md:grid-cols-2 xl:grid-cols-4' : 'md:grid-cols-3'}`}>
-        {statCard('Approved Hours', approvedHours.toFixed(1), 'border-primary/20', 'Validated')}
-        {isCompanyView
-          ? statCard('Pending Overtime Requests', String(pendingCount), 'border-amber-200', 'Awaiting')
-          : statCard('Pending Review', String(pendingCount), 'border-amber-200', 'Awaiting')}
-        {statCard('Total Records', String(visibleRecords.length), 'border-zinc-200', 'Logged')}
         {isCompanyView &&
           statCard(
             'No. of Employees with Overtime',
@@ -268,6 +263,11 @@ export default function Overtime() {
             'border-emerald-200',
             'With OT / Total',
           )}
+        {statCard('Approved Hours', approvedHours.toFixed(1), 'border-primary/20', 'Validated')}
+        {isCompanyView
+          ? statCard('Pending Overtime Requests', String(pendingCount), 'border-amber-200', 'Awaiting')
+          : statCard('Pending Review', String(pendingCount), 'border-amber-200', 'Awaiting')}
+        {statCard('Total Records', String(visibleRecords.length), 'border-zinc-200', 'Logged')}
       </div>
 
       {/* Filters + export, directly above the list */}
