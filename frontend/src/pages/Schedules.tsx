@@ -351,6 +351,20 @@ export default function Schedules() {
   const customDaysOff = useMemo(() => daysInRange(offFrom, offTo), [offFrom, offTo]);
   const offSet = useMemo(() => new Set(customDaysOff), [customDaysOff]);
 
+  // Days off configured by Admin (Settings → Schedule & Shifts) drive the
+  // grid tint, "Off" placeholders and the employee calendar for every role.
+  // The Custom Days Off range above only narrows what Autofill applies.
+  const settingsOffSet = useMemo(
+    () =>
+      new Set(
+        daysOffValue
+          .split(',')
+          .map((part) => Number(part.trim()))
+          .filter((day) => Number.isInteger(day) && day >= 0 && day <= 6),
+      ),
+    [daysOffValue],
+  );
+
   const workingDates = useMemo(
     () =>
       dates.filter(
@@ -571,7 +585,7 @@ export default function Schedules() {
       ...dates.map((d) => {
         const schedule = getScheduleForCell(employee.id, formatDateKey(d));
         if (schedule) return shiftLabel(schedule);
-        return offSet.has(d.getDay()) ? 'Off' : '';
+        return settingsOffSet.has(d.getDay()) ? 'Off' : '';
       }),
     ]);
     const csv = [header, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n');
@@ -993,7 +1007,7 @@ export default function Schedules() {
             <EmployeeScheduleCalendar
               monthDate={employeeMonth}
               schedules={schedules}
-              offSet={offSet}
+              offSet={settingsOffSet}
               onPrev={() => shiftMonth(-1)}
               onNext={() => shiftMonth(1)}
             />
@@ -1006,7 +1020,7 @@ export default function Schedules() {
                   {dates.map((d) => {
                     const key = formatDateKey(d);
                     const isToday = key === todayKey;
-                    const isOff = offSet.has(d.getDay());
+                    const isOff = settingsOffSet.has(d.getDay());
                     return (
                       <th
                         key={key}
@@ -1041,7 +1055,7 @@ export default function Schedules() {
                       const dateKey = formatDateKey(d);
                       const schedule = getScheduleForCell(employee.id, dateKey);
                       const isToday = dateKey === todayKey;
-                      const isOff = offSet.has(d.getDay());
+                      const isOff = settingsOffSet.has(d.getDay());
                       return (
                         <td
                           key={dateKey}

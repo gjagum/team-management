@@ -155,7 +155,7 @@ export default function Layout() {
   );
 
   const quoteBanner = (
-    <div className="bg-[#F7E6CA]/50 border border-[#F7E6CA] rounded-xl px-4 py-2 flex items-center gap-3">
+    <div className="bg-[#F7E6CA]/50 border border-[#F7E6CA] rounded-xl px-3 py-2 flex items-center gap-2.5">
       <div className="shrink-0">
         <p className="text-[9px] font-bold text-[#6e4696] uppercase whitespace-nowrap">
           Quote of the Day
@@ -167,20 +167,20 @@ export default function Layout() {
 
       <div className="h-9 w-px shrink-0 bg-[#6e4696]/30" />
 
-      <div className="flex-1 min-w-0">
-        <div className="flex items-baseline gap-1 min-w-0">
-          <p
-            className="text-sm font-bold text-[#6e4696] tracking-tight truncate"
-            title={quote?.text ?? 'A small update today saves a big correction later.'}
-          >
-            &ldquo;{quote?.text ?? 'A small update today saves a big correction later.'}&rdquo;
-          </p>
+      <div className="flex-1 min-w-0 overflow-hidden">
+        <p
+          className="text-sm font-bold text-[#6e4696] tracking-tight whitespace-nowrap truncate"
+          title={
+            quote
+              ? `“${quote.text}”${quote.author ? ` — ${quote.author}` : ''}`
+              : '“A small update today saves a big correction later.”'
+          }
+        >
+          &ldquo;{quote?.text ?? 'A small update today saves a big correction later.'}&rdquo;
           {quote?.author ? (
-            <span className="text-xs font-medium text-[#6e4696] whitespace-nowrap">
-              &mdash; {quote.author}
-            </span>
+            <span className="font-medium"> &mdash; {quote.author}</span>
           ) : null}
-        </div>
+        </p>
         {quote?.application ? (
           <p className="text-[10px] italic text-on-surface truncate">
             {quote.application}
@@ -216,11 +216,11 @@ export default function Layout() {
           <div className="hidden xl:block flex-1 min-w-0">{quoteBanner}</div>
 
           {/* Right side controls */}
-          <div className="flex items-center gap-4 shrink-0 ml-auto md:ml-0">
-            <span className="hidden xl:inline whitespace-nowrap text-[11px] font-bold text-zinc-700 tracking-wide">
+          <div className="flex items-center gap-1 shrink-0 ml-auto md:ml-0">
+            <span className="hidden xl:inline whitespace-nowrap text-[11px] font-bold text-zinc-700 tracking-wide mr-3">
               {todayLabel()}
             </span>
-            <button className="p-2 hover:bg-zinc-100 transition-colors duration-200 rounded-full">
+            <button className="p-1.5 hover:bg-zinc-100 transition-colors duration-200 rounded-full">
               <span className="material-symbols-outlined text-zinc-600">
                 notifications
               </span>
@@ -228,23 +228,13 @@ export default function Layout() {
             {user?.role === 'ADMIN' && (
               <Link
                 to="/settings"
-                className="p-2 hover:bg-zinc-100 transition-colors duration-200 rounded-full"
+                className="p-1.5 hover:bg-zinc-100 transition-colors duration-200 rounded-full"
               >
                 <span className="material-symbols-outlined text-zinc-600">
                   settings
                 </span>
               </Link>
             )}
-            <div className="hidden md:flex items-center bg-zinc-100 rounded-full px-3 py-1.5 gap-2 w-40 lg:w-56">
-              <span className="material-symbols-outlined text-zinc-500 text-sm">
-                search
-              </span>
-              <input
-                className="bg-transparent border-none focus:ring-0 focus:outline-none text-sm w-full placeholder:text-zinc-400"
-                placeholder="Search..."
-                type="text"
-              />
-            </div>
           </div>
         </div>
         <div className="bg-zinc-100 h-[1px] w-full"></div>
