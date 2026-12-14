@@ -76,6 +76,17 @@ const SETTING_ORDER = [
 ];
 
 const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0];
+
+// Settings whose underlying features are not built yet (timezone-aware
+// dates, standard-hours OT threshold, holiday calendar, year-end
+// carry-over) are hidden from this page; their keys are retired in seed.ts.
+const HIDDEN_SETTING_KEYS = new Set([
+  'company.timezone',
+  'company.work_hours_per_day',
+  'overtime.holiday_rate_multiplier',
+  'leave.carry_over_enabled',
+  'leave.max_carry_over_days',
+]);
 const WEEK_LABELS: Record<number, string> = {
   0: 'Sun',
   1: 'Mon',
@@ -102,9 +113,10 @@ export default function Settings() {
     setLoading(true);
     try {
       const res = await api.get<AppSetting[]>('/settings');
-      setSettings(res.data);
+      const visibleSettings = res.data.filter((s) => !HIDDEN_SETTING_KEYS.has(s.key));
+      setSettings(visibleSettings);
       const vals: Record<string, string> = {};
-      res.data.forEach((s) => { vals[s.key] = s.value; });
+      visibleSettings.forEach((s) => { vals[s.key] = s.value; });
       setEditedValues(vals);
       setOriginalValues(vals);
     } catch (error) {

@@ -135,24 +135,28 @@ function parseCsv(text: string): string[][] {
   return rows.filter((r) => r.some((cell) => cell.trim() !== ''));
 }
 
-/** 7-column (Mon–Sun) month calendar used for the Employee view. */
+/** Month calendar used for the Employee view; columns start on the
+ * Admin-configured work week start day (Settings → Schedule & Shifts). */
 function EmployeeScheduleCalendar({
   monthDate,
   schedules,
   offSet,
+  weekStart,
   onPrev,
   onNext,
 }: {
   monthDate: Date;
   schedules: Schedule[];
   offSet: Set<number>;
+  weekStart: number;
   onPrev: () => void;
   onNext: () => void;
 }) {
   const year = monthDate.getFullYear();
   const month = monthDate.getMonth();
   const firstOfMonth = new Date(year, month, 1);
-  const offset = (firstOfMonth.getDay() + 6) % 7; // Monday = 0
+  const offset = (firstOfMonth.getDay() - weekStart + 7) % 7;
+  const dayLabels = Array.from({ length: 7 }, (_, i) => DAY_NAMES[(weekStart + i) % 7]);
   const daysInMonth = new Date(year, month + 1, 0).getDate();
   const rows = Math.max(5, Math.ceil((offset + daysInMonth) / 7));
   const cells = Array.from(
@@ -175,7 +179,7 @@ function EmployeeScheduleCalendar({
       </div>
 
       <div className="grid grid-cols-7 gap-1">
-        {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((day) => (
+        {dayLabels.map((day) => (
           <div
             key={day}
             className="py-1 text-center text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em]"
@@ -326,6 +330,12 @@ export default function Schedules() {
   // Defaults for the custom ranges come from Settings → Schedule & Shifts.
   const workDaysValue = appSettings.find((s) => s.key === 'schedule.work_days')?.value ?? '1,2,3,4,5';
   const daysOffValue = appSettings.find((s) => s.key === 'schedule.days_off')?.value ?? '0,6';
+  const weekStartRaw = parseInt(
+    appSettings.find((s) => s.key === 'schedule.work_week_start')?.value ?? '1',
+    10,
+  );
+  const weekStart =
+    Number.isInteger(weekStartRaw) && weekStartRaw >= 0 && weekStartRaw <= 6 ? weekStartRaw : 1;
 
   useEffect(() => {
     const parse = (value: string) =>
@@ -1008,6 +1018,7 @@ export default function Schedules() {
               monthDate={employeeMonth}
               schedules={schedules}
               offSet={settingsOffSet}
+              weekStart={weekStart}
               onPrev={() => shiftMonth(-1)}
               onNext={() => shiftMonth(1)}
             />

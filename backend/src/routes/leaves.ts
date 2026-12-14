@@ -91,6 +91,16 @@ const LEAVE_TYPE_LABELS: Record<string, string> = {
   UNPAID: "Unpaid Leave",
 };
 
+// Admin-configured leave policies (Settings → Leave Management).
+async function getLeaveSetting(key: string): Promise<string | undefined> {
+  const setting = await (prisma as any).appSettings.findUnique({ where: { key } });
+  return setting?.value;
+}
+
+async function leaveRequiresApproval(): Promise<boolean> {
+  return (await getLeaveSetting("leave.require_approval")) !== "false";
+}
+
 async function ensureBalance(employeeId: number, year: number, leaveType: PaidLeaveType) {
   const existing = await prisma.leaveBalance.findUnique({
     where: { employeeId_year_leaveType: { employeeId, year, leaveType } },
@@ -366,6 +376,23 @@ leavesRouter.post("/", requirePermission("leaves.create"), async (c) => {
     return c.json({ error: "End date must be on or after start date" }, 400);
   }
 
+  // Minimum advance notice configured by Admin (Settings → Leave Management).
+  const minAdvanceSetting = await getLeaveSetting("leave.min_advance_days");
+  const minAdvanceDays = parseInt(minAdvanceSetting ?? "", 10);
+  if (Number.isFinite(minAdvanceDays) && minAdvanceDays > 0) {
+    const now = new Date();
+    const earliest = new Date(now.getFullYear(), now.getMonth(), now.getDate() + minAdvanceDays);
+    const startDay = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate());
+    if (startDay.getTime() < earliest.getTime()) {
+      return c.json(
+        {
+          error: `Leave requests must be submitted at least ${minAdvanceDays} day(s) in advance`,
+        },
+        400,
+      );
+    }
+  }
+
   const days =
     Math.ceil(
       (endDate.getTime() - startDate.getTime()) / (1000 * 60 * 60 * 24),
@@ -378,8 +405,10 @@ leavesRouter.post("/", requirePermission("leaves.create"), async (c) => {
 
   let paidDays = 0;
   let unpaidDays = days;
+  let paidBalanceId: number | null = null;
   if (isPaidType) {
     const balance = await ensureBalance(employee.id, currentYear, leaveType as PaidLeaveType);
+    paidBalanceId = balance.id;
     const allowance = computePaidAllocation(
       employee.hireDate,
       currentYear,
@@ -414,6 +443,8 @@ leavesRouter.post("/", requirePermission("leaves.create"), async (c) => {
     );
   }
 
+  const requireApproval = await leaveRequiresApproval();
+
   try {
     const leaveRequest = await prisma.leaveRequest.create({
       data: {
@@ -425,9 +456,18 @@ leavesRouter.post("/", requirePermission("leaves.create"), async (c) => {
         paidDays,
         unpaidDays,
         reason: data.reason,
-        status: "PENDING",
+        status: requireApproval ? "PENDING" : "APPROVED",
       },
     });
+
+    // Auto-approved requests consume their paid allocation immediately,
+    // mirroring the approve handler.
+    if (!requireApproval && paidBalanceId !== null && paidDays > 0) {
+      await prisma.leaveBalance.update({
+        where: { id: paidBalanceId },
+        data: { usedLeaves: { increment: paidDays } },
+      });
+    }
 
     return c.json(leaveRequest);
   } catch (error) {
