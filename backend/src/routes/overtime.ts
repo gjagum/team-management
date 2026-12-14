@@ -15,6 +15,60 @@ async function getEmployeeByUserId(userId: number) {
   return prisma.employee.findUnique({ where: { userId } });
 }
 
+// Admin-configured overtime policies (Settings → Overtime).
+async function getOvertimeSetting(key: string): Promise<string | undefined> {
+  const setting = await (prisma as any).appSettings.findUnique({ where: { key } });
+  return setting?.value;
+}
+
+async function overtimeRequiresApproval(): Promise<boolean> {
+  return (await getOvertimeSetting("overtime.require_approval")) !== "false";
+}
+
+// Employees in the caller's overtime scope
+// (admin: everyone, manager/team leader: self + team members, employee: self).
+overtimeRouter.get("/employees", requirePermission("overtime.read"), async (c) => {
+  const role = c.user!.role;
+  let where: any = {};
+
+  if (role === "ADMIN") {
+    where = {};
+  } else {
+    const me = await getEmployeeByUserId(c.user!.userId);
+    if (!me) return c.json([]);
+
+    if (role === "MANAGER" || role === "TEAM_LEADER") {
+      const teams = await prisma.team.findMany({
+        where: { OR: [{ teamLeaderId: me.id }, { alternateApproverId: me.id }] },
+        select: { id: true },
+      });
+      const teamIds = teams.map((team) => team.id);
+      const members = teamIds.length
+        ? await prisma.employee.findMany({
+            where: { teamId: { in: teamIds } },
+            select: { id: true },
+          })
+        : [];
+      const ids = [...new Set([me.id, ...members.map((member) => member.id)])];
+      where = { id: { in: ids } };
+    } else {
+      where = { id: me.id };
+    }
+  }
+
+  const employees = await prisma.employee.findMany({
+    where,
+    select: {
+      id: true,
+      user: { select: { fullName: true } },
+      team: { select: { id: true, name: true } },
+    },
+    orderBy: { employeeCode: "asc" },
+  });
+
+  return c.json(employees);
+});
+
 overtimeRouter.get("/", requirePermission("overtime.read"), async (c) => {
   const employee = await getEmployeeByUserId(c.user!.userId);
   const role = c.user!.role;
@@ -172,6 +226,34 @@ overtimeRouter.post("/", requirePermission("overtime.create"), async (c) => {
   }
   // ------------------------------------
 
+  // --- ADMIN-CONFIGURED POLICIES (Settings → Overtime) ---
+  const requireApproval = await overtimeRequiresApproval();
+
+  const maxMonthlySetting = await getOvertimeSetting("overtime.max_monthly_hours");
+  const maxMonthlyHours = parseFloat(maxMonthlySetting ?? "");
+  if (Number.isFinite(maxMonthlyHours) && maxMonthlyHours > 0) {
+    const monthStart = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1));
+    const monthEnd = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1));
+    const existing = await prisma.overtimeRecord.aggregate({
+      where: {
+        employeeId: employee.id,
+        status: { in: ["PENDING", "APPROVED"] },
+        date: { gte: monthStart, lt: monthEnd },
+      },
+      _sum: { hours: true },
+    });
+    const bookedHours = Number(existing._sum.hours ?? 0);
+    if (bookedHours + hours > maxMonthlyHours) {
+      return c.json(
+        {
+          error: `This overtime would exceed the ${maxMonthlyHours}-hour monthly overtime limit (${bookedHours}h already booked this month)`,
+        },
+        400,
+      );
+    }
+  }
+  // ----------------------------------------------------------
+
   const record = await prisma.overtimeRecord.create({
     data: {
       employeeId: employee.id,
@@ -180,7 +262,7 @@ overtimeRouter.post("/", requirePermission("overtime.create"), async (c) => {
       endTime,
       hours,
       description: data.description,
-      status: "PENDING",
+      status: requireApproval ? "PENDING" : "APPROVED",
     },
   });
 
@@ -209,6 +291,10 @@ overtimeRouter.post("/import", requirePermission("overtime.create"), async (c) =
 
   let created = 0;
   const failures: string[] = [];
+
+  // Imports honour the approval policy; the monthly cap is not enforced on
+  // bulk imports (historical/backfill records).
+  const importStatus = (await overtimeRequiresApproval()) ? "PENDING" : "APPROVED";
 
   for (const row of rows) {
     const email = String(row.email || "").trim().toLowerCase();
@@ -249,7 +335,7 @@ overtimeRouter.post("/import", requirePermission("overtime.create"), async (c) =
           endTime: end && !isNaN(end.getTime()) ? end : date,
           hours,
           description: row.reason || row.description || null,
-          status: "PENDING",
+          status: importStatus,
         },
       });
       created++;

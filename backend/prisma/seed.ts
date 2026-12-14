@@ -705,10 +705,22 @@ async function seed() {
     });
   }
 
-  // Retired settings replaced by leave.annual_vacation_allowance /
-  // leave.annual_sick_allowance.
+  // Retired settings: leave.annual_allowance (replaced by the per-type
+  // vacation/sick allowances) and the Tier-3 keys whose features are not
+  // built yet (hidden from the Settings page as well).
   await (prisma as any).appSettings.deleteMany({
-    where: { key: { in: ["leave.annual_allowance"] } },
+    where: {
+      key: {
+        in: [
+          "leave.annual_allowance",
+          "company.timezone",
+          "company.work_hours_per_day",
+          "overtime.holiday_rate_multiplier",
+          "leave.carry_over_enabled",
+          "leave.max_carry_over_days",
+        ],
+      },
+    },
   });
 
   // Create a team leader user

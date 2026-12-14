@@ -3,6 +3,7 @@ import { useParams, useNavigate } from 'react-router-dom';
 import api from '../services/api';
 import { formatDate } from '../utils/helpers';
 import { Employee, EmployeeDocument, OnboardingTask, OnboardingResponse } from '../types';
+import { useSettings } from '../contexts/SettingsContext.tsx';
 
 const DOCUMENT_TYPE_LABELS: Record<string, string> = {
   CONTRACT: 'Contract',
@@ -31,6 +32,9 @@ function formatBytes(bytes: number): string {
 export default function EmployeeDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const { getSetting } = useSettings();
+  // Salary uses the Admin-configured currency (Settings → Company).
+  const currency = getSetting('company.currency') || 'USD';
   const employeeId = parseInt(id || '0');
 
   const [employee, setEmployee] = useState<Employee | null>(null);
@@ -277,7 +281,15 @@ export default function EmployeeDetail() {
               <div>
                 <dt className="text-[10px] font-bold text-zinc-400 uppercase tracking-[0.2em] mb-1">Salary</dt>
                 <dd className="text-sm font-medium text-zinc-600">
-                  {employee.salary ? new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(employee.salary) : 'Not set'}
+                  {employee.salary
+                    ? (() => {
+                        try {
+                          return new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(employee.salary);
+                        } catch {
+                          return `${currency} ${employee.salary}`;
+                        }
+                      })()
+                    : 'Not set'}
                 </dd>
               </div>
               <div>

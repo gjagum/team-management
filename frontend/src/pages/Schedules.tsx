@@ -135,24 +135,28 @@ function parseCsv(text: string): string[][] {
   return rows.filter((r) => r.some((cell) => cell.trim() !== ''));
 }
 
-/** 7-column (Mon–Sun) month calendar used for the Employee view. */
+/** Month calendar used for the Employee view; columns start on the
+ * Admin-configured work week start day (Settings → Schedule & Shifts). */
 function EmployeeScheduleCalendar({
   monthDate,
   schedules,
   offSet,
+  weekStart,
   onPrev,
   onNext,
 }: {
   monthDate: Date;
   schedules: Schedule[];
   offSet: Set<number>;
+  weekStart: number;
   onPrev: () => void;
   onNext: () => void;
 }) {
   const year = monthDate.getFullYear();
   const month = monthDate.getMonth();
   const firstOfMonth = new Date(year, month, 1);
-  const offset = (firstOfMonth.getDay() + 6) % 7; // Monday = 0
+  const offset = (firstOfMonth.getDay() - weekStart + 7) % 7;
+  const dayLabels = Array.from({ length: 7 }, (_, i) => DAY_NAMES[(weekStart + i) % 7]);
   const daysInMonth = new Date(year, month + 1, 0).getDate();
   const rows = Math.max(5, Math.ceil((offset + daysInMonth) / 7));
   const cells = Array.from(
@@ -175,7 +179,7 @@ function EmployeeScheduleCalendar({
       </div>
 
       <div className="grid grid-cols-7 gap-1">
-        {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((day) => (
+        {dayLabels.map((day) => (
           <div
             key={day}
             className="py-1 text-center text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em]"
@@ -326,6 +330,12 @@ export default function Schedules() {
   // Defaults for the custom ranges come from Settings → Schedule & Shifts.
   const workDaysValue = appSettings.find((s) => s.key === 'schedule.work_days')?.value ?? '1,2,3,4,5';
   const daysOffValue = appSettings.find((s) => s.key === 'schedule.days_off')?.value ?? '0,6';
+  const weekStartRaw = parseInt(
+    appSettings.find((s) => s.key === 'schedule.work_week_start')?.value ?? '1',
+    10,
+  );
+  const weekStart =
+    Number.isInteger(weekStartRaw) && weekStartRaw >= 0 && weekStartRaw <= 6 ? weekStartRaw : 1;
 
   useEffect(() => {
     const parse = (value: string) =>
@@ -350,6 +360,20 @@ export default function Schedules() {
   const customWorkDays = useMemo(() => daysInRange(workFrom, workTo), [workFrom, workTo]);
   const customDaysOff = useMemo(() => daysInRange(offFrom, offTo), [offFrom, offTo]);
   const offSet = useMemo(() => new Set(customDaysOff), [customDaysOff]);
+
+  // Days off configured by Admin (Settings → Schedule & Shifts) drive the
+  // grid tint, "Off" placeholders and the employee calendar for every role.
+  // The Custom Days Off range above only narrows what Autofill applies.
+  const settingsOffSet = useMemo(
+    () =>
+      new Set(
+        daysOffValue
+          .split(',')
+          .map((part) => Number(part.trim()))
+          .filter((day) => Number.isInteger(day) && day >= 0 && day <= 6),
+      ),
+    [daysOffValue],
+  );
 
   const workingDates = useMemo(
     () =>
@@ -571,7 +595,7 @@ export default function Schedules() {
       ...dates.map((d) => {
         const schedule = getScheduleForCell(employee.id, formatDateKey(d));
         if (schedule) return shiftLabel(schedule);
-        return offSet.has(d.getDay()) ? 'Off' : '';
+        return settingsOffSet.has(d.getDay()) ? 'Off' : '';
       }),
     ]);
     const csv = [header, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n');
@@ -993,7 +1017,8 @@ export default function Schedules() {
             <EmployeeScheduleCalendar
               monthDate={employeeMonth}
               schedules={schedules}
-              offSet={offSet}
+              offSet={settingsOffSet}
+              weekStart={weekStart}
               onPrev={() => shiftMonth(-1)}
               onNext={() => shiftMonth(1)}
             />
@@ -1006,7 +1031,7 @@ export default function Schedules() {
                   {dates.map((d) => {
                     const key = formatDateKey(d);
                     const isToday = key === todayKey;
-                    const isOff = offSet.has(d.getDay());
+                    const isOff = settingsOffSet.has(d.getDay());
                     return (
                       <th
                         key={key}
@@ -1041,7 +1066,7 @@ export default function Schedules() {
                       const dateKey = formatDateKey(d);
                       const schedule = getScheduleForCell(employee.id, dateKey);
                       const isToday = dateKey === todayKey;
-                      const isOff = offSet.has(d.getDay());
+                      const isOff = settingsOffSet.has(d.getDay());
                       return (
                         <td
                           key={dateKey}

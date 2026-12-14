@@ -54,6 +54,7 @@ export default function Leaves() {
   const [nameSearch, setNameSearch] = useState('');
   const [appStartDate, setAppStartDate] = useState('');
   const [appEndDate, setAppEndDate] = useState('');
+  const [appType, setAppType] = useState<'ALL' | 'VACATION' | 'SICK' | 'UNPAID'>('ALL');
   const [appStatus, setAppStatus] = useState<'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED'>('PENDING');
   const [applications, setApplications] = useState<LeaveApplicationRow[]>([]);
   const PAGE_SIZE = 10;
@@ -268,8 +269,15 @@ export default function Leaves() {
   }, [nameOptions]);
 
   const filteredApplications = useMemo(() => {
+    const typeOf = (value: string) => {
+      const raw = String(value).toUpperCase();
+      if (['ANNUAL', 'PAID_VACATION_LEAVE', 'PAID_VACATION'].includes(raw)) return 'VACATION';
+      return raw;
+    };
+
     return applications.filter((app) => {
       if (appStatus !== 'ALL' && app.status !== appStatus) return false;
+      if (appType !== 'ALL' && typeOf(app.leaveType) !== appType) return false;
       if (teamFilter === 'NONE') {
         if (app.employee.team) return false;
       } else if (teamFilter !== 'ALL') {
@@ -280,7 +288,7 @@ export default function Leaves() {
       if (appEndDate && app.startDate.slice(0, 10) > appEndDate) return false;
       return true;
     });
-  }, [applications, appStatus, teamFilter, nameFilters, appStartDate, appEndDate]);
+  }, [applications, appStatus, appType, teamFilter, nameFilters, appStartDate, appEndDate]);
 
   const pagedApplications = filteredApplications.slice(
     (applicationPage - 1) * PAGE_SIZE,
@@ -290,37 +298,85 @@ export default function Leaves() {
   const balanceRows = useMemo(() => {
     return teamScopedOverview
       .filter((row) => nameFilters.length === 0 || nameFilters.includes(row.employeeId))
-      .flatMap((row) => [
-        {
-          key: `${row.employeeId}-VACATION`,
-          team: row.team,
-          name: row.name,
-          type: 'Paid Vacation Leave',
-          total: Number(row.vacation.totalLeaves),
-          used: Number(row.vacation.usedLeaves),
-          available: Number(row.vacation.availableLeaves),
-        },
-        {
-          key: `${row.employeeId}-SICK`,
-          team: row.team,
-          name: row.name,
-          type: 'Paid Sick Leave',
-          total: Number(row.sick.totalLeaves),
-          used: Number(row.sick.usedLeaves),
-          available: Number(row.sick.availableLeaves),
-        },
-      ]);
-  }, [teamScopedOverview, nameFilters]);
+      .flatMap((row) => {
+        const rows: {
+          key: string;
+          team: string | null | undefined;
+          name: string;
+          type: string;
+          total: number;
+          used: number;
+          available: number;
+        }[] = [];
+
+        if (appType === 'ALL' || appType === 'VACATION') {
+          rows.push({
+            key: `${row.employeeId}-VACATION`,
+            team: row.team,
+            name: row.name,
+            type: 'Paid Vacation Leave',
+            total: Number(row.vacation.totalLeaves),
+            used: Number(row.vacation.usedLeaves),
+            available: Number(row.vacation.availableLeaves),
+          });
+        }
+
+        if (appType === 'ALL' || appType === 'SICK') {
+          rows.push({
+            key: `${row.employeeId}-SICK`,
+            team: row.team,
+            name: row.name,
+            type: 'Paid Sick Leave',
+            total: Number(row.sick.totalLeaves),
+            used: Number(row.sick.usedLeaves),
+            available: Number(row.sick.availableLeaves),
+          });
+        }
+
+        return rows;
+      });
+  }, [teamScopedOverview, nameFilters, appType]);
 
   const pagedBalanceRows = balanceRows.slice((companyPage - 1) * PAGE_SIZE, companyPage * PAGE_SIZE);
 
+  const balanceCardEmployees = useMemo(
+    () =>
+      teamScopedOverview.filter(
+        (row) => nameFilters.length === 0 || nameFilters.includes(row.employeeId),
+      ),
+    [teamScopedOverview, nameFilters],
+  );
+
+  const balanceCardTotals = useMemo(
+    () =>
+      balanceCardEmployees.reduce(
+        (acc, row) => ({
+          vacation: {
+            total: acc.vacation.total + Number(row.vacation.totalLeaves),
+            used: acc.vacation.used + Number(row.vacation.usedLeaves),
+            available: acc.vacation.available + Number(row.vacation.availableLeaves),
+          },
+          sick: {
+            total: acc.sick.total + Number(row.sick.totalLeaves),
+            used: acc.sick.used + Number(row.sick.usedLeaves),
+            available: acc.sick.available + Number(row.sick.availableLeaves),
+          },
+        }),
+        {
+          vacation: { total: 0, used: 0, available: 0 },
+          sick: { total: 0, used: 0, available: 0 },
+        },
+      ),
+    [balanceCardEmployees],
+  );
+
   useEffect(() => {
     setApplicationPage(1);
-  }, [teamFilter, nameFilters, appStartDate, appEndDate, appStatus]);
+  }, [teamFilter, nameFilters, appType, appStartDate, appEndDate, appStatus]);
 
   useEffect(() => {
     setCompanyPage(1);
-  }, [teamFilter, nameFilters]);
+  }, [teamFilter, nameFilters, appType]);
 
   const toggleNameFilter = (id: number) => {
     setNameFilters((prev) =>
@@ -353,6 +409,14 @@ export default function Leaves() {
     <div className={`bg-surface-container-low px-3 py-3 rounded-lg flex flex-col justify-between h-24 border-b-4 ${accent}`}>
       <span className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] leading-tight">{label}</span>
       <h3 className="text-2xl font-black text-on-surface tracking-tighter">{value}</h3>
+    </div>
+  );
+
+  // Compact variant used by the Company/Team Leave summary cards.
+  const compactSummaryCard = (label: string, value: string, accent: string) => (
+    <div className={`bg-surface-container-low px-2 py-2 rounded-lg flex flex-col justify-between h-20 border-b-4 ${accent}`}>
+      <span className="text-[8px] font-black text-zinc-700 uppercase tracking-[0.05em] leading-tight whitespace-nowrap">{label}</span>
+      <h3 className="text-xl font-black text-on-surface tracking-tighter">{value}</h3>
     </div>
   );
 
@@ -471,6 +535,42 @@ export default function Leaves() {
 
       {view === 'monitor' && canMonitor && (
         <div className="space-y-8">
+          {/* Company/Team leave summary cards */}
+          <div className="grid grid-cols-1 xl:grid-cols-8 gap-3 items-stretch">
+            <div className="border border-zinc-200 rounded-xl p-4 bg-surface-container-lowest flex flex-col xl:col-span-2">
+              <h2 className="text-sm font-black text-on-surface tracking-tight mb-2 whitespace-nowrap">
+                {isAdmin ? 'No. of Employees' : 'No. of Team Members'}
+              </h2>
+              <div className="flex-1 flex items-center justify-center">
+                <span className="text-3xl font-black text-on-surface tracking-tighter">
+                  {balanceCardEmployees.length}
+                </span>
+              </div>
+            </div>
+
+            <div className="border border-zinc-200 rounded-xl p-4 bg-surface-container-lowest xl:col-span-3">
+              <h2 className="text-sm font-black text-on-surface tracking-tight mb-2 whitespace-nowrap">
+                Paid Vacation Leave
+              </h2>
+              <div className="grid grid-cols-3 gap-2">
+                {compactSummaryCard('Total Allocation', balanceCardTotals.vacation.total.toFixed(1), 'border-primary/20')}
+                {compactSummaryCard('Used Days', balanceCardTotals.vacation.used.toFixed(1), 'border-amber-200')}
+                {compactSummaryCard('Available Days', balanceCardTotals.vacation.available.toFixed(1), 'border-emerald-200')}
+              </div>
+            </div>
+
+            <div className="border border-zinc-200 rounded-xl p-4 bg-surface-container-lowest xl:col-span-3">
+              <h2 className="text-sm font-black text-on-surface tracking-tight mb-2 whitespace-nowrap">
+                Paid Sick Leave
+              </h2>
+              <div className="grid grid-cols-3 gap-2">
+                {compactSummaryCard('Total Allocation', balanceCardTotals.sick.total.toFixed(1), 'border-primary/20')}
+                {compactSummaryCard('Used Days', balanceCardTotals.sick.used.toFixed(1), 'border-amber-200')}
+                {compactSummaryCard('Available Days', balanceCardTotals.sick.available.toFixed(1), 'border-emerald-200')}
+              </div>
+            </div>
+          </div>
+
           {/* Pending leave applications */}
           <section className="space-y-4">
             <h2 className="text-lg font-black text-on-surface tracking-tight">
@@ -478,7 +578,7 @@ export default function Leaves() {
             </h2>
 
             <div className="bg-surface-container-lowest editorial-shadow rounded-xl p-4">
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
                 <div className="space-y-1.5">
                   <label className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] block">Team</label>
                   <select
@@ -562,6 +662,20 @@ export default function Leaves() {
                       </div>
                     </>
                   )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-[10px] font-black text-zinc-700 uppercase tracking-[0.15em] block">Type</label>
+                  <select
+                    value={appType}
+                    onChange={(e) => setAppType(e.target.value as typeof appType)}
+                    className="w-full bg-zinc-50 border-none rounded-lg text-sm font-bold py-2 px-3 focus:ring-1 focus:ring-primary cursor-pointer"
+                  >
+                    <option value="ALL">All types</option>
+                    <option value="VACATION">Paid Vacation Leave</option>
+                    <option value="SICK">Paid Sick Leave</option>
+                    <option value="UNPAID">Unpaid Leave</option>
+                  </select>
                 </div>
 
                 <div className="space-y-1.5">
@@ -689,20 +803,14 @@ export default function Leaves() {
           <section className="space-y-4">
             <div className="flex items-center justify-between gap-4">
               <h2 className="text-lg font-black text-on-surface tracking-tight">
-                {isAdmin ? 'Company Leave Balances' : 'Team Leave Balances'}
+                Leave Balances
               </h2>
-              <div className="flex items-center gap-3">
-                <p className="text-[11px] font-bold text-zinc-700 uppercase tracking-[0.15em]">
-                  {isAdmin ? 'No. of Employees' : 'No. of Members'}:{' '}
-                  {new Set(balanceRows.map((row) => row.name)).size}
-                </p>
-                <button
-                  onClick={handleExport}
-                  className={`${actionButton} bg-violet-800 hover:bg-violet-900 text-white shadow-lg shadow-violet-900/20`}
-                >
-                  Export CSV
-                </button>
-              </div>
+              <button
+                onClick={handleExport}
+                className={`${actionButton} bg-violet-800 hover:bg-violet-900 text-white shadow-lg shadow-violet-900/20`}
+              >
+                Export CSV
+              </button>
             </div>
 
             <div className="bg-surface-container-low p-1 rounded-xl">
